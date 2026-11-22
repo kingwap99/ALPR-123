@@ -286,6 +286,9 @@
           <span class="muted">小時</span>
         </div>
         <div class="lw-field">
+          <label class="lw-switch"><input type="checkbox" id="lwFirstSeen"> 首次辨識到就通知（不等停車判定）</label>
+        </div>
+        <div class="lw-field">
           <span class="muted">轉發服務</span>
           <input type="text" id="lwRelay" class="grow" placeholder="http://192.168.31.180:8098" autocomplete="off">
           <input type="password" id="lwToken" style="width:150px" placeholder="金鑰（留空＝不變）" autocomplete="new-password">
@@ -940,6 +943,7 @@
         enabled: $('lwEnabled').checked,
         relay_url: $('lwRelay').value.trim(),
         cooldown_hours: Number($('lwCooldown').value || 3),
+        notify_first_seen: $('lwFirstSeen').checked,
         watches,
       };
       const token = $('lwToken').value.trim();
@@ -960,6 +964,7 @@
 
     function lwRender(data) {
       $('lwEnabled').checked = !!data.enabled;
+      $('lwFirstSeen').checked = !!data.notify_first_seen;
       $('lwRelay').value = data.relay_url || '';
       $('lwCooldown').value = data.cooldown_hours != null ? data.cooldown_hours : 3;
       $('lwToken').value = '';

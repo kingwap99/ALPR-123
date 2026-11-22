@@ -101,6 +101,9 @@ class LineWatch:
             "relay_url": "",
             "token": "",
             "cooldown_hours": LINE_WATCH_DEFAULT_COOLDOWN_HOURS,
+            # Notify the moment a plate is confirmed instead of waiting for the
+            # park/crossing logic to log an event.
+            "notify_first_seen": False,
             "watches": [],
             "last_sent": {},
             "history": [],
@@ -115,6 +118,7 @@ class LineWatch:
                 self.state["token"] = str(saved.get("token") or "")
                 hours = safe_float(saved.get("cooldown_hours"), LINE_WATCH_DEFAULT_COOLDOWN_HOURS)
                 self.state["cooldown_hours"] = max(0.0, min(168.0, hours))
+                self.state["notify_first_seen"] = bool(saved.get("notify_first_seen"))
                 watches = []
                 for item in saved.get("watches") or []:
                     entry = self._clean_watch(item)
@@ -222,6 +226,7 @@ class LineWatch:
                 "relay_url": self.state["relay_url"],
                 "token_set": bool(self.state["token"]),
                 "cooldown_hours": self.state["cooldown_hours"],
+                "notify_first_seen": bool(self.state["notify_first_seen"]),
                 "watches": watches,
                 "pending": len(self.queue),
                 "history": list(self.state["history"][-20:]),
@@ -245,6 +250,8 @@ class LineWatch:
                 if hours < 0 or hours > 168:
                     raise ValueError("冷卻時間需介於 0 到 168 小時")
                 self.state["cooldown_hours"] = round(hours, 2)
+            if "notify_first_seen" in payload:
+                self.state["notify_first_seen"] = bool(payload.get("notify_first_seen"))
             if "watches" in payload:
                 raw = payload.get("watches")
                 if not isinstance(raw, list):
@@ -328,6 +335,72 @@ class LineWatch:
             # cooldown claim and the undelivered message.
             self._save_locked()
         LOG.info("line watch queued %s -> %s", key, ", ".join(w["chat"] for w in matches))
+
+    def first_seen_due(self, plate: str) -> bool:
+        """True when a freshly confirmed plate should be notified right away."""
+        key = normalize_plate(plate)
+        if not key:
+            return False
+        with self.lock:
+            if not self.state["enabled"] or not self.state["notify_first_seen"]:
+                return False
+            if not any(w["enabled"] and w["plate"] == key for w in self.state["watches"]):
+                return False
+            cooldown = float(self.state["cooldown_hours"]) * 3600.0
+            last = float(self.state["last_sent"].get(key) or 0.0)
+            return (time.time() - last) >= cooldown
+
+    def notify_first_seen(
+        self,
+        plate: str,
+        confidence: float,
+        camera_label: str,
+        image_bytes: bytes,
+    ) -> bool:
+        """Queue a message as soon as the plate is confirmed.
+
+        The regular path waits for a gate crossing or a parked car, which can
+        take minutes; this sends the first confident read instead.
+        """
+        key = normalize_plate(plate)
+        if not key or not image_bytes:
+            return False
+        import base64
+        image_b64 = base64.b64encode(image_bytes).decode("ascii")
+        now = time.time()
+        with self.lock:
+            if not self.state["enabled"] or not self.state["notify_first_seen"]:
+                return False
+            matches = [w for w in self.state["watches"] if w["enabled"] and w["plate"] == key]
+            if not matches:
+                return False
+            cooldown = float(self.state["cooldown_hours"]) * 3600.0
+            last = float(self.state["last_sent"].get(key) or 0.0)
+            if now - last < cooldown:
+                LOG.info("line watch %s skipped (cooldown %.1fh)", key, cooldown / 3600.0)
+                return False
+            self.state["last_sent"][key] = now
+            text = (
+                f"🚗 監控車牌 {format_plate_display(key)} 出現\n"
+                f"鏡頭：{camera_label}\n"
+                f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                f"信心：{confidence:.2f}"
+            )
+            for watch in matches:
+                self.queue.append({
+                    "id": uuid.uuid4().hex[:12],
+                    "plate": key,
+                    "chat": watch["chat"],
+                    "text": text,
+                    "image_b64": image_b64,
+                    "attempts": 0,
+                    "next_try": 0.0,
+                    "created": now,
+                    "last_error": "",
+                })
+            self._save_locked()
+        LOG.info("line watch queued %s -> %s (first seen)", key, ", ".join(w["chat"] for w in matches))
+        return True
 
     def test_notify(self, plate: str, snapshot: Optional[Path] = None) -> dict[str, Any]:
         """Queue a test message, bypassing the cooldown."""
@@ -1476,6 +1549,8 @@ class Track:
     unknown_logged: bool = False
     gate_sent: set[str] = field(default_factory=set)
     activity_sent: bool = False
+    # Plates already reported through the "notify on first sight" path.
+    first_notified: set[str] = field(default_factory=set)
 
     @property
     def center_x(self) -> float:
@@ -1500,6 +1575,8 @@ class Tracker:
         record_mode: Optional[Callable[[], str]] = None,
         on_unknown: Optional[Callable[[str, "Track", np.ndarray], None]] = None,
         watch_check: Optional[Callable[[str], bool]] = None,
+        on_first_seen: Optional[Callable[[str, float, "Track"], None]] = None,
+        first_seen_check: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self.cfg = cfg
         self.plate_cfg = plate_cfg
@@ -1507,6 +1584,8 @@ class Tracker:
         self.record_mode = record_mode
         self.on_unknown = on_unknown
         self.watch_check = watch_check
+        self.on_first_seen = on_first_seen
+        self.first_seen_check = first_seen_check
         self.tracks: dict[int, Track] = {}
         self.next_id = 1
         self.last_gate_event: dict[str, float] = {}
@@ -1741,6 +1820,23 @@ class Tracker:
         if now - track.shot_at >= stale_after and not frame_corrupt(frame, box):
             track_store_shot(track, frame, box, now)
 
+        # Notify as soon as a plate is confirmed, without waiting for a gate
+        # crossing or the parked-car timer.
+        if (
+            self.on_first_seen is not None
+            and self.first_seen_check is not None
+            and track.votes
+        ):
+            best, count = track.votes.most_common(1)[0]
+            if (
+                best
+                and count >= self.cfg.votes
+                and best not in track.first_notified
+                and self._allowed(best)
+                and self.first_seen_check(best)
+            ):
+                track.first_notified.add(best)
+                self.on_first_seen(best, track.confidence.get(best, 0.0), track)
 
         if now - track.first_seen >= self.cfg.min_track_seconds:
             high = self.cfg.line_y + self.cfg.margin
@@ -2052,6 +2148,8 @@ class Service:
             lambda: self.record_mode,
             self._on_unknown,
             watch_check=self.line_watch.watch_due,
+            on_first_seen=self._on_first_seen_notify,
+            first_seen_check=self.line_watch.first_seen_due,
         )
 
     def _gate_for(self, profile: CameraProfile) -> GateCfg:
@@ -2586,6 +2684,16 @@ class Service:
             self.line_watch.maybe_notify(plate, direction, confidence, self.profile.label, snapshot)
         except Exception as exc:
             LOG.warning("line watch notify failed: %s", exc)
+
+    def _on_first_seen_notify(self, plate: str, confidence: float, track: Track) -> None:
+        """Send a LINE message the moment a watched plate is confirmed."""
+        try:
+            if not track.shot:
+                return
+            if self.line_watch.notify_first_seen(plate, confidence, self.profile.label, track.shot):
+                LOG.info("line watch first-seen notify %s conf=%.3f", plate, confidence)
+        except Exception as exc:
+            LOG.warning("line watch first-seen notify failed: %s", exc)
 
     def _on_unknown(self, direction: str, track: Track, frame: np.ndarray) -> None:
         """Record a gate crossing whose plate was never confirmed."""
