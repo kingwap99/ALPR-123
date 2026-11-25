@@ -6,6 +6,8 @@ A small, self-hosted license plate recognition service for a fixed camera. It is
 
 **Installation:** [English](docs/INSTALL.md) | [繁體中文](docs/INSTALL.zh-TW.md)
 
+**對話索引（合併查閱）：** [docs/CONVERSATIONS.zh-TW.md](docs/CONVERSATIONS.zh-TW.md)
+
 ## Why this exists
 
 Running a full ALPR model against every frame of a 15 fps camera is wasteful on a small host. ALPR-123 uses a vehicle-first pipeline at 2 fps, a motion gate, optional per-camera ROI, multi-frame plate voting, and a tracked gate line. It then sends one small JSON event to Home Assistant over a webhook.
