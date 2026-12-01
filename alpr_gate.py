@@ -1808,16 +1808,20 @@ class Tracker:
         if plate:
             track.votes[plate] += 1
             best_conf = track.confidence.get(plate, 0.0)
-            if conf > best_conf and not frame_corrupt(frame, box):
+            # Only a frame the OCR actually read becomes the stored picture: a
+            # no-read frame may still be the damaged one, and storing it gives
+            # a snapshot whose plate cannot be made out.
+            # Ties are stored too, so a parked car keeps a fresh picture: every
+            # frame kept here is one the OCR read, so its plate is legible.
+            if conf >= best_conf and not frame_corrupt(frame, box):
                 track_store_shot(track, frame, box, now)
             track.confidence[plate] = max(best_conf, conf)
             self._touch_visit(plate, now)
-        # Keep the stored frame current: a parked car only yields plate reads in
-        # bursts, and the frame from the moment it drove in is often the blurry
-        # one. Refresh every ~1.5 s while a plate is known, every ~5 s before
-        # that, and never from a frame damaged by decoder errors.
-        stale_after = 1.5 if track.votes else 5.0
-        if now - track.shot_at >= stale_after and not frame_corrupt(frame, box):
+        elif now - track.shot_at >= 5.0 and not frame_corrupt(frame, box):
+            # No plate yet: keep the newest frame that clearly shows the car so
+            # an UNKNOWN event is not saved as an empty street. Frames with a
+            # plate are handled above, where the OCR result guarantees that the
+            # plate is really legible.
             track_store_shot(track, frame, box, now)
 
         # Notify as soon as a plate is confirmed, without waiting for a gate
