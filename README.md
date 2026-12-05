@@ -26,6 +26,14 @@ The project does not require MQTT, an HA add-on, or a cloud service.
 - Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor.
 - Home Assistant webhook integration with a sample automation, helpers, and webpage panel.
 - Cat sightings are recorded as a clip from the moment they enter the view until they leave.
+
+- **LINE plate notifications.** Watch chosen plates and post the snapshot to a LINE group. A
+  watched plate can notify on the first confident read, or on the usual
+  crossing/parked event; the same plate is never posted twice within a cooldown
+  (default 3 h). Sending goes through an HTTP relay,
+  [line_relay](https://github.com/kingwap99/line_relay), which runs on a Mac that
+  has the LINE desktop app logged in. When the relay is unreachable the message
+  is kept in `line_watch.json` and retried for up to 12 hours.
 - Any added camera can run its own cat watch in parallel with the active plate camera; toggle it per camera with the 貓偵測 button in the camera settings panel.
 - Native Home Assistant custom integration with config flow, sensors, health entities, and an `alpr_gate_event` bus event.
 - launchd template for macOS and systemd template for Linux.
