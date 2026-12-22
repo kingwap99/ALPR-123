@@ -5,6 +5,9 @@
 A small, self-hosted license plate recognition service for a fixed camera. It is designed for Home Assistant automations such as opening a garage door when a known vehicle arrives.
 
 **Installation:** [English](docs/INSTALL.md) | [繁體中文](docs/INSTALL.zh-TW.md)
+**iOS app spec — 誰的車 / Whose Car? (zh-TW):** [docs/IOS_APP_SPEC.zh-TW.md](docs/IOS_APP_SPEC.zh-TW.md)
+**iOS OCR spike results:** [scripts/ios_spike/README.md](scripts/ios_spike/README.md)
+**iOS app itself (handheld, offline):** [ios/](ios/) — commands in [ios/README.md](ios/README.md)
 
 **對話索引（合併查閱）：** [docs/CONVERSATIONS.zh-TW.md](docs/CONVERSATIONS.zh-TW.md)
 
@@ -187,8 +190,16 @@ examples/go2rtc.yaml         go2rtc stream examples
 examples/home_assistant/     webhook automation, helpers, panel notes
 custom_components/alpr_gate/ native Home Assistant integration
 docs/                        installation, architecture, API
+ios/                         the 誰的車 / Whose Car? iPhone app (Swift 6 + WhoseCarKit)
+tools/                       one-off spikes: ONNX inspection, CoreML conversion, plate renders
+scripts/ios_spike/           round-one OCR measurements behind the iOS spec
 ```
 
 ## License
 
 MIT. `fast-alpr`, `open-image-models`, and their model licenses are separate; review their upstream terms before redistribution.
+
+The iOS app's shipping path uses Apple Vision only, so it bundles no third-party model weights.
+The `fast-alpr` weights used by the ONNX spike are a separate question and stay unlicensed for
+redistribution until upstream answers (spec §12.3) — that path is not in the P0 app, and
+`tools/convert.py` currently fails to build either `.mlpackage` (spec §12.4).

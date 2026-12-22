@@ -1,0 +1,80 @@
+# XcodeGen spec.  Run `xcodegen generate` to (re)create WhoseCar.xcodeproj.
+# The engine rules live in the local WhoseCarKit package so they stay testable with
+# `swift test` on macOS; this target is only camera + UI wiring.
+name: WhoseCar
+options:
+  bundleIdPrefix: com.kingwap99
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: zh-Hant
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1"        # iPhone only (iPad has no shutter ergonomics here)
+    ARCHS: arm64
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: true
+    SWIFT_STRICT_CONCURRENCY: complete
+packages:
+  WhoseCarKit:
+    path: WhoseCarKit
+targets:
+  WhoseCar:
+    type: application
+    platform: iOS
+    sources:
+      - WhoseCar
+    dependencies:
+      - package: WhoseCarKit
+    info:
+      path: WhoseCar/Info.plist
+      properties:
+        CFBundleDisplayName: 誰的車
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        # Camera is the whole product, so this string is shown on first launch.
+        NSCameraUsageDescription: "需要相機才能在现场辨識車牌；影像只在本機處理，不會上傳。"
+        # Spec D-6: store "who's car + where it was seen".  Coordinates are captured
+        # offline; only the reverse geocode needs a network round trip.
+        NSLocationWhenInUseUsageDescription: "儲存目擊地點需要位置權限；離線時仍會記錄座標，上網後再補地址。"
+        UIBackgroundModes: []
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        CFBundleLocalizations:
+          - zh-Hant
+          - en
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kingwap99.whosecar
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
+  WhoseCarTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: WhoseCarTests
+      # Same fixtures the macOS kit tests read, so iOS and macOS assert on identical pixels.
+      - path: WhoseCarKit/Tests/WhoseCarKitTests/Fixtures
+        buildPhase: resources
+    dependencies:
+      - target: WhoseCar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kingwap99.whosecar.tests
+        GENERATE_INFOPLIST_FILE: true
+schemes:
+  WhoseCar:
+    build:
+      targets:
+        WhoseCar: all
+        WhoseCarTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - WhoseCarTests

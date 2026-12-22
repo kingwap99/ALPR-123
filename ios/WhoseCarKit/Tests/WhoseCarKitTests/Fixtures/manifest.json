@@ -1,0 +1,158 @@
+{
+  "cases": [
+    {
+      "file": "00_carNew_ABC1234_380px_clean.jpg",
+      "expected": "ABC1234",
+      "kind": "carNew",
+      "plateWidthPx": 380,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "01_carNew_ADF1101_320px_clean.jpg",
+      "expected": "ADF1101",
+      "kind": "carNew",
+      "plateWidthPx": 320,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "02_carNew_KKE1515_260px_clean.jpg",
+      "expected": "KKE1515",
+      "kind": "carNew",
+      "plateWidthPx": 260,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "03_carNew_BCD0108_260px_clean.jpg",
+      "expected": "BCD0108",
+      "kind": "carNew",
+      "plateWidthPx": 260,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "04_carNew_JAN5080_190px_clean.jpg",
+      "expected": "JAN5080",
+      "kind": "carNew",
+      "plateWidthPx": 190,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "05_carNew_RDE6789_150px_clean.jpg",
+      "expected": "RDE6789",
+      "kind": "carNew",
+      "plateWidthPx": 150,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "06_carOld_AB1234_300px_clean.jpg",
+      "expected": "AB1234",
+      "kind": "carOld",
+      "plateWidthPx": 300,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "07_carOld_DF1234_220px_clean.jpg",
+      "expected": "DF1234",
+      "kind": "carOld",
+      "plateWidthPx": 220,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "08_motorcycleOld_1234ABC_300px_clean.jpg",
+      "expected": "1234ABC",
+      "kind": "motorcycleOld",
+      "plateWidthPx": 300,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "09_motorcycleOld_5678DEF_230px_clean.jpg",
+      "expected": "5678DEF",
+      "kind": "motorcycleOld",
+      "plateWidthPx": 230,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "10_motorcycleNew_A123456_340px_clean.jpg",
+      "expected": "A123456",
+      "kind": "motorcycleNew",
+      "plateWidthPx": 340,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "11_motorcycleNew_B987654_260px_clean.jpg",
+      "expected": "B987654",
+      "kind": "motorcycleNew",
+      "plateWidthPx": 260,
+      "tag": "clean",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "12_carNew_ABC1234_110px_small.jpg",
+      "expected": "ABC1234",
+      "kind": "carNew",
+      "plateWidthPx": 110,
+      "tag": "small",
+      "frame": [
+        1280,
+        720
+      ]
+    },
+    {
+      "file": "13_carNew_KKE1515_300px_blurry.jpg",
+      "expected": "KKE1515",
+      "kind": "carNew",
+      "plateWidthPx": 300,
+      "tag": "blurry",
+      "frame": [
+        1280,
+        720
+      ]
+    }
+  ]
+}
