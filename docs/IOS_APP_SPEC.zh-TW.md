@@ -1,6 +1,6 @@
-# 誰的車 / Whose Car? — iOS App 規格 v0.6
+# 誰的車 / Whose Car? — iOS App 規格 v0.7
 
-狀態：**v0.6。D-1…D-9 全部定案，P0 功能已全部落地並在模擬器可操作**
+狀態：**v0.7。D-1…D-9 全部定案，P0 功能已全部落地並在模擬器可操作**
 （`ios/`：WhoseCarKit + WhoseCar App + UI 冒煙測試）。
 v0.4 補的是**第二、三輪實測**（§4.2–§4.5）與由它們改寫的三個預設值：清晰度閘門 0.15（量在車牌區域）、
 預設引擎 `.fast`、快門不做二階段裁切。
@@ -11,7 +11,11 @@ v0.5 補的是剩下的 P0 客戶端功能與驗收：**標星、手動修正並
 v0.6 補的是**語言清單實測（§4.6）與它的後果**：新增 `shot-ocr` 量測工具把「截圖回讀」
 這件事變成可重跑的指令，結果發現預設 `.fast` 完全不支援中文，所以把「用截圖驗 UI 字串」從驗收路上摘掉
 （改由 `WhoseCarUITests` 走無障礙樹），並在 Kit 裡釘住「中文只能被丟掉、不能被依賴」。
-日期：2026-12-22（v0.2 改名與路線定案；同日 v0.3/v0.4 補實測與落地；v0.5 補齊 P0 剩餘功能）、2026-12-23（v0.6 語言清單實測）。
+v0.7 補的是 §3 之 4b 與 §8.1 最後兩個客戶端項目：**截圖比對卡**（用 TW Plate Sans 重繪牌面，
+明暗主題取自截圖實測亮度）與**掃描頁最近 5 筆浮水印**；牌面用 `ImageRenderer` 渲染後再讓
+`.fast` 讀回來，讀到 `ADF-1101` 才算過（`PlateCardRenderTests`）。
+日期：2026-12-22（v0.2 改名與路線定案；同日 v0.3/v0.4 補實測與落地；v0.5 補齊 P0 剩餘功能）、
+2026-12-23（v0.6 語言清單實測、v0.7 截圖比對卡與最近 5 筆浮水印）。
 測試環境：macOS + Xcode 27.3、iPhone 17 模擬器（iOS 27.3）、`fast-alpr==0.4.0`、ONNX Runtime 1.32.0。
 
 ## 0. 規格要怎麼開（文件結構）
@@ -79,12 +83,12 @@ P0（上 TestFlight 的必要條件）— 本輪把每一項都標成「已實�
 | 2 | 多幀穩定判讀 + 信心回饋（震動）| ✅ | `LockStateMachine` 兩票 + 冷卻；`UIImpactFeedbackGenerator`（掃描入庫時） |
 | 3 | 辨識結果手動修正 + 格式驗證 | ✅ | 詳情頁改字 → `PlateStore.update` 一定再過一次文法，不合法直接拒絕（`RecordFeatureTests.correctionPath`）|
 | 4 | 紀錄清單／搜尋／保留天數 | ✅ | `RecordsView` + `PlateStore.search(kinds:starredOnly:)`（連字符不拘）；`prune(olderThan:keepStarred:)` |
-| 4b | 截圖比對卡（TW Plate Sans 重建牌面）| ⬜ 未做 | 現在顯示的是**實拍裁切圖**，不是依字串重繪的牌面；列入 M2 |
+| 4b | 截圖比對卡（TW Plate Sans 重繪牌面）| ✅ | `PlateCard`（切組／明暗決策）＋`PlateCardView`，詳情頁最上面；**實拍裁切圖仍在下面並排**，不是取代。驗收：`PlateCardTests`（四種型別切組、非車號不畫牌、亮度反色翻轉主題）＋`PlateCardRenderTests`（字型真的進 bundle、`ImageRenderer` 渲染後 `.fast` 讀回 `ADF-1101`）|
 | 5 | 監控名單 + 本地通知 | ✅ | `WatchedView`＋`NotificationService`；是否要響由 `WatchPolicy`/`WatchDecision` 決定並可單測 |
 | 6 | 定位入庫（離線可存坐標）| ✅ | `LocationService` + §7.2 三狀態；飛航模式仍寫入座標 |
 | 7 | 匯出 CSV / JSON / 單筆分享 | ✅ | `PlateExport`（含公式注入防護）；`ScanViewModel.exportURL` → 分享面板 |
 
-**新增的 P0 實作細節，三處值得記下來：**
+**新增的 P0 實作細節，四處值得記下來：**
 1. **保留天數的「0 = 永久」是開關，不是沒設定**：預設 90 天，且 `prune` 永遠放過標星的列 —
    使用者特別留下的紀錄不該被一個全域開關無聲吃掉。裁剪同時刪截圖檔，`RecordFeatureTests`
    真的去檔案系統確認 JPEG 不見了。
@@ -92,6 +96,12 @@ P0（上 TestFlight 的必要條件）— 本輪把每一項都標成「已實�
    `PlateGrammar.canonical` 之後才會命中；否則名單永遠不響，而且看不出原因。
 3. **靜默時段用環繞判斷**（23:00–07:00 要能成立），`start == end` 是全天靜音，只填一邊視為沒設定；
    名單頁直接把「現在會不會響、為什麼」印出來（`WatchDecision.Reason`）。
+
+4. **牌卡的明暗是量出來的，不是選的**：`PlateCard.theme(meanLuma:)` 吃截圖自己的灰階亮度
+   （與清晰度閘門同一條灰階路徑），夜拍就不會回一張刺眼的白牌；**沒有截圖就回到預設白牌**，
+   不拿「缺量測」當成「黑牌」（`PlateCardRenderTests.themeFollowsTheStoredCrop`）。
+   字型是**非官方**的 TW Plate Sans，授權還開在 §12.3，所以牌卡一定印出目前實際用的字型，
+   `Font.custom` 靜默退回系統字型時也不會被當成沒事。
 
 非目標（P0 明確不做）：**與 ALPR-123／Home Assistant 同步（D-5 已定要抽掉，見 §7.2）**、
 多鏡頭管理、貓 clip、行車紀錄上傳、雲端帳號、iOS Watch、CarPlay、
@@ -272,7 +282,7 @@ fixture 放進 test bundle，在 App 的執行環境裡重跑（`ios/WhoseCarTes
 
 1. **`zh-Hant` 在預設路徑上是裝飾的。**車牌本體是拉丁字母＋數字，撐住的是 `en-US` 那一項；
    牌面上那行「台灣／營業車」在 `.fast` 下**不會出現**，不是讀錯，是根本沒有那一行。
-   原本 §4 沒有一条證據支持「靠中文標示行判斷」，現在有反證。
+   原本 §4 沒有一條證據支持「靠中文標示行判斷」，現在有反證。
 2. **截圖回讀不能當 UI 字串驗收。**對執行中的 App 截圖（iPhone 17 模擬器）實測：
    `.fast` 只讀到狀態欄的時鐘 `00:10` 一行；`.accurate` 找到六個框但把每一行中文渲染成
    `9·EАФ…` 這種拉丁亂碼（conf 0.30）；把語言清單換成 `zh-Hans`／`zh-Hant`／`en-US`／`ja`
@@ -497,16 +507,20 @@ event(id, ts, plate, plate_raw, repair_from, plate_type, direction?,
 
 ## 8. UI 頁面規格
 
-> v0.5 實作狀況：掃描／紀錄／名單／設定四頁已建（`WhoseCarApp` 的 `TabView` 四個 tab），
+> v0.7 實作狀況：掃描／紀錄／名單／設定四頁已建（`WhoseCarApp` 的 `TabView` 四個 tab），
 > **診斷沒有獨立頁，併在設定頁最下面的「診斷」區**（對自己的東西不必藏，也少一跳）。
-> 「最近 5 筆浮水印」與「參考車牌卡」仍未做；工作距離提示已用 `太遠，靠近一點` + 框標實現。
+> 「最近 5 筆浮水印」（`RecentWatermark`，空名單整塊不出來）與「截圖比對卡」
+> （`PlateCardView`，在詳情頁**最上面**與實拍裁切圖並排，不是滑入、也不是取代）已做。
+> 工作距離提示已用 `太遠，靠近一點` + 框標實現。
 
 1. **掃描頁（主）**：取景（後鏡頭）、掃描框開關、穩定度環、實體快門钮（§6.4 第 3 點）、
    目前工作距離指示（太近/剛好/太遠）、最近 5 筆浮水印。
    狀態機：`搜尋中 → 對準中(偵測到車牌) → 辨識中(N/M 幀) → 已鎖定(震動+入庫)`；
    `已鎖定` 卡片可直接改字/標星/加註/分享。低光自動開手電筒提示。
-2. **紀錄頁**：日期分組、關鍵字/型別（汽車/機車）/starred 過濾、滑入顯示截圖比對卡（TW Plate Sans）
-   與位置（§7.2 那三個狀態都要有樣板）。
+2. **紀錄頁**：日期分組、關鍵字/型別（汽車/機車）/starred 過濾；詳情頁頂部固定顯示截圖比對卡
+   （TW Plate Sans 重繪）＋實拍裁切圖，再下來是位置（§7.2 那三個狀態都要有樣板）。
+   「固定顯示」而不是 v0.4 寫的「滑入」：比對是把重繪的數字和實拍擺在同一視線，
+   要按下去才出現的東西不叫比對。
 3. **監控名單頁**：車號 → 是否通知／靜默時段；新增時可直接從紀錄帶入。
 4. **設定頁**：保留天數、掃描解析度/幀率上限（省電模式）、自動入庫開關與冷卻秒數、
    定位開關與「清除全部位置」、格式白名單、模型版本顯示、清空資料。
@@ -563,12 +577,17 @@ p50 15.8 / p95 16.3 ms（§4.2、§4.3），整條 `processFrame` p50 28 ms；
 
 | 層 | 指令 | 實測 |
 |---|---|---|
-| Kit 邏輯（macOS，含真 Vision 吃 fixture）| `cd ios/WhoseCarKit && swift test` | ✅ **58 條 / 13 suites** 全綠 |
-| App target（iPhone 17 模擬器，iOS 27.3）| `cd ios && xcodegen generate && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd test` | ✅ **20 條全綠**（單元 17／3 suites ＋ UI 冒煙 3），`** TEST SUCCEEDED **` |
+| Kit 邏輯（macOS，含真 Vision 吃 fixture）| `cd ios/WhoseCarKit && swift test` | ✅ **66 條 / 15 suites** 全綠 |
+| App target（iPhone 17 模擬器，iOS 27.3）| `cd ios && xcodegen generate && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd test` | ✅ **24 條全綠**（單元 21／4 suites ＋ UI 冒煙 3），`** TEST SUCCEEDED **`，來源警告 0 |
 | 只重跑 UI | 同上再加 `-only-testing:WhoseCarUITests`（單檔／單條：`-only-testing:WhoseCarUITests/SmokeTests/testWatchListAcceptsPlateFromKeyboard`）| ✅ 3 條，73 s |
 
 **單元那批**吃同一組 fixture，內容含：框校準過閘門、110px 被距離閘門擋、修補痕跡可見、
 清晰度量在車牌區域、裁切路徑與區域路徑同值、每幀預算、定位開關誠實、引擎自報校準。
+v0.7 另加：牌卡四種型別的切組（`ADF`+`1101`／`AB`+`1234`／`1234`+`ABC`／`A12`+`3456`）、
+**非車號不畫牌卡**（`台北市中正區`、`小客車出租`、`未知` 都不能被套進牌框）、
+亮度閘門用反色樣本證明會翻轉、浮水印的剛剛/分鐘/小時/日期四段與定位三狀態文案；
+App 那側還有 `UIFont(name:"TWPlateSans-Bold") != nil`（字型真的進 bundle）與
+**把牌面渲染成圖再讓 `.fast` 讀回來**，讀回的車號要過文法等於原本那筆。
 v0.5 另加：名單決策（含 23:00–07:00 環繞靜默、`start == end` 全天靜音）、保留天數裁剪
 ＋標星豁免（連 JPEG 一起刪，測試真的去檔案系統看）、修正一定要過文法、
 匯出格式（UTF-8 BOM＋CRLF＋公式注入防護）、v1 DB 原地升級不重建。
@@ -602,8 +621,8 @@ vibe coding，所以**不排工時、不估人日**。留下來的是順序與�
 | | 內容 | 做完要拿到的東西（這是真正的驗收）|
 |---|---|---|
 | M0 Spike | **部分完成**。已做：Vision 三輪實測（§4.1–§4.3）、模型數值校驗、CoreML EP 零偵測重現（§12.4）。未完成：真機延遲/對焦距離、模型授權書面回覆；CoreML 轉換本身兩模型都報錯（`tools/models/convert_report.json`），但 P0 改走 Vision 之後它**不再是前提** | ✅ 已產出：框校準常數、清晰度閘門、引擎等級、快門策略；⬜ 仍欠：真機曲線、授權結論 |
-| M1 MVP 掃描 | **已建成可跑**（`ios/`，v0.5）：720p 連續取像、自動快門狀態機、三級文法修補、SQLite（schema v2）、掃描／紀錄／名單／設定四頁。差距：真機取像未驗（模擬器無相機）、參考車牌卡（§3 之 4b）與低光補光提示尚未做 | ⬜ 汽車測試集 ≥90%、機車 ≥80%、first-fix p95、連掃 10 分鐘的溫度曲線與降頻點 — 全部要用真機重跑 |
-| M2 紀錄、名單與定位 | **客戶端部分已建成（v0.5）**：紀錄頁搜尋（連字符不拘／型別／標星）、保留天數裁剪＋標星豁免連截圖一起刪、監控名單＋本地通知＋靜默時段、定位三狀態與補查、匯出 CSV/JSON＋單筆分享、修正重驗格式、診斷計時 p50/p95。仍有兩塊不在 App 裡做得完：**參考車牌卡**與**真機數據** | ⬜ 飛航模式全程可用的操作錄影；⬜ 誤入庫率 ≤2% 的實測數據；⬜ 通知在真機送達的錄影（現在只驗收決定邏輯）|
+| M1 MVP 掃描 | **已建成可跑**（`ios/`，v0.7）：720p 連續取像、自動快門狀態機、三級文法修補、SQLite（schema v2）、掃描／紀錄／名單／設定四頁、最近 5 筆浮水印、截圖比對卡（§3 之 4b）。差距：真機取像未驗（模擬器無相機）、低光補光提示尚未做 | ⬜ 汽車測試集 ≥90%、機車 ≥80%、first-fix p95、連掃 10 分鐘的溫度曲線與降頻點 — 全部要用真機重跑 |
+| M2 紀錄、名單與定位 | **客戶端部分已建成（v0.7）**：紀錄頁搜尋（連字符不拘／型別／標星）、保留天數裁剪＋標星豁免連截圖一起刪、監控名單＋本地通知＋靜默時段、定位三狀態與補查、匯出 CSV/JSON＋單筆分享、修正重驗格式、診斷計時 p50/p95。只剩一塊不在 App 裡做得完：**真機數據**（牌卡已建成，見 §3 之 4b）| ⬜ 飛航模式全程可用的操作錄影；⬜ 誤入庫率 ≤2% 的實測數據；⬜ 通知在真機送達的錄影（現在只驗收決定邏輯）|
 | M4 上架（M3 是已刪除的同步節，編號保留不動）| 隱私標籤、關於頁模型出處、截圖、TestFlight、審核 | TestFlight build + 審核結果 |
 | ~~P2 監視模式~~ | 本版不做（§12.1）| — |
 
@@ -635,7 +654,7 @@ vibe coding，所以**不排工時、不估人日**。留下來的是順序與�
 | 手機發熱降頻 | first-fix 變慢 | 解析度/幀率分級 + 診斷頁實測 |
 | **ONNX Runtime 拿不到 SwiftPM 套件**（repo 404） | P1 的 CCT-XS/YOLO CoreML 路徑沒有載入器 | 走 CocoaPods 或自行編 `xcframework`；在此之前 `OnnxPlateEngine` 只做到「可用但回報未連結」，不假裝能跑（§12.4）|
 | **CoreML EP 遇零偵測幀會中止**（dynamic shape 0 元素） | 手持掃描大部分幀是空景，等於隨時會炸 | 已用 `tools/coreml_ep_zero_check.py` 重現；解法是在 EP 之前擋掉空幀或改固定 shape，未解前 P0 不上 ONNX（§12.4）|
-| 模擬器**沒有相機**（`找不到可用相機`） | 「管線綠」不等於「拿在手裡會動」 | 端到端測試餵 fixture 進 `processFrame`；真機取像為 §10 第一項，沒有它不许宣示第一線可用 |
+| 模擬器**沒有相機**（`找不到可用相機`） | 「管線綠」不等於「拿在手裡會動」 | 端到端測試餵 fixture 進 `processFrame`；真機取像為 §10 第一項，沒有它不許宣示第一線可用 |
 
 ### 12.1 「長時取像」到底是什麼問題（已查證部分）
 
@@ -694,7 +713,7 @@ D-8 決定上架，這條就從「注意事項」變成**會卡發布的檢查�
 | `fast-plate-ocr` | GitHub repo `ankandrew/fast-plate-ocr` 授權 MIT | ✅ 可用 |
 | **YOLOv9-t 車牌權重**（7.4MB） | HF 上搜不到該模型；授權隨模型下載檔發布，官網頁面是 JS 動態載集，**我今天抓不到明確條款** | ⚠️ 未確認 |
 | **CCT-XS v2 OCR 權重**（3.2MB） | 同上，README 未寫權重授權 | ⚠️ 未確認 |
-| RF-DETR Nano（本版不用） | Hugging Face `Roboflow/rf-detr-nano` 標 `apache-2.0`；而且已有人做過 `pzoltowski/rfdetr-nano-fp16-coreml` | ✅ 記錄备用 |
+| RF-DETR Nano（本版不用） | Hugging Face `Roboflow/rf-detr-nano` 標 `apache-2.0`；而且已有人做過 `pzoltowski/rfdetr-nano-fp16-coreml` | ✅ 記錄備用 |
 
 所以要做的動作（列在 M0）：
 1. 向上游問兩個權重檔的再散佈/商用條款，**要有書面回覆**（issue 也算）。
@@ -702,6 +721,14 @@ D-8 決定上架，這條就從「注意事項」變成**會卡發布的檢查�
    以免問到不能上架時整版卡住。
 3. App 內的「關於」頁列出模型與出處；隱私標籤把位置/識別資訊填成 Not Linked。
 4. 出口合規（Export Compliance）：我們只用系統內建加密，走標準豁免。
+5. **TW Plate Sans 的授權（v0.7 起變成上架相關）**：§3 之 4b 的牌卡把這個字型放進 App bundle
+   （`ios/WhoseCar/Resources/Fonts/TWPlateSans-Bold.ttf`，26,916 bytes，PostScript name
+   `TWPlateSans-Bold`）。`assets/fonts/README.md` 自己寫著「not an official government font …
+   Verify upstream terms before redistributing the font or using it commercially」，而它引用的上游是
+   公路總局的字型規格 PDF 與 `KuoFuKai/Taiwan_License_Plate_Recognition` — **兩邊都沒有給我可散佈的書面授權**。
+   所以現在：**牌卡一定印出實際使用的字型**，取不到時退回系統等寬字型（功能不中斷），
+   授權結案前不要把這版丢進 App Store。若查不到，退路是把牌卡改成純系統字型渲染（一個常數的事），
+   辨識與資料流都不受影響，因為牌面文字來自 `PlateGrammar.canonical`，不是字型。
 
 repo 現有 README 已經自己寫過一句「`fast-alpr`、`open-image-models` 與其模型授權是分開的，
 再散佈前要看 upstream 條款」——這就是在等這一步，不是我一相情願。
@@ -742,7 +769,7 @@ detector 是 coremltools 認不出 ONNX 來源框架（要給 `source=`），OCR
 | D-2 / D-7 | （隨 D-1 自動定案）不裝車輛偵測、不做駐點監視 | 見 §2 |
 | **D-9** | **動態掃描 + 自動快門，保留實體快門**（v0.4 定案並已實作） | 單幀 top-1 只有 ~62%，多幀 + 修補在模擬器 13/13（§4.3）；每幀 OCR 便宜到不需要「框穩定才 OCR」的節流（§4.5、§6.4）|
 
-決策紀錄裡**尚未结案**的兩項，都要真機或上游回覆才會结案：
+決策紀錄裡**尚未結案**的兩項，都要真機或上游回覆才會結案：
 
 - **模型授權**（§12.3）：YOLOv9-t 與 CCT-XS v2 兩個權重檔的再散佈條款仍無書面依據。
   P0 走 Apple Vision 所以**不擋上架**；P1 換自帶模型時會擋。

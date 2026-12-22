@@ -13,7 +13,9 @@ ios/
   WhoseCarTests/           iOS unit tests; they feed real fixture frames through the app pipeline
   WhoseCarUITests/         XCUITest smoke tests: tabs, watch-list entry, settings rows
   WhoseCarKit/             SwiftPM package: grammar, repair, gates, confidence, store, Vision,
-                           watch policy, retention pruning, CSV/JSON export, latency percentiles
+                           watch policy, retention pruning, CSV/JSON export, latency percentiles,
+                           plate-card (redrawn plate face) + watermark wording
+  WhoseCar/Resources/Fonts/TWPlateSans-Bold.ttf  the plate face used by the comparison card
 ```
 
 The split matters: every "is this a plate / is it worth storing / should it buzz" rule lives in
@@ -23,7 +25,7 @@ pixels, files, and permissions. `VisionPlateEngine` is a thin shell over the kit
 ## Commands
 
 ```sh
-# Kit logic + real Vision on real fixture images (macOS, ~13 s)  → 58 tests / 13 suites
+# Kit logic + real Vision on real fixture images (macOS, ~13 s)  → 66 tests / 15 suites
 cd ios/WhoseCarKit && swift test
 
 # The measurement run that spec §4.2/§4.5 numbers come from (foreground only)
@@ -42,7 +44,7 @@ cd ios && xcodegen generate
 cd ios && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
   -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd build
 
-# iOS tests: 17 unit + 3 UI = 20 (≈2.5 min; prints ** TEST SUCCEEDED **)
+# iOS tests: 21 unit + 3 UI = 24 (≈2.5 min; prints ** TEST SUCCEEDED **)
 cd ios && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
   -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd test
 
@@ -77,9 +79,25 @@ Adding a file without running `xcodegen generate` fails the test build with
 | Export CSV / JSON / share one record | `PlateExport` (UTF-8 BOM, CRLF, formula-injection guard) | Kit export tests; `RecordFeatureTests.exportCSV` |
 | Per-stage diagnostics (p50/p95 over a 200-frame ring buffer) | `ScanViewModel.processFrame` timing, `LatencyStats` | `RecordFeatureTests.diagnosticsFillIn`; shown at the bottom of the settings page |
 | Schema upgrade without losing rows | `PlateStore` ALTER-in-place after `PRAGMA table_info` | Kit "舊檔開起來要原地補上 starred，既存紀錄一個都不能掉" |
+| Redrawn plate card next to the real crop (spec §3 item 4b) | `PlateCard` (kit: group split per layout, theme from measured luma), `PlateCardView`/`PlateCardFace` | Kit `PlateCardTests` (four layouts split at their printed hyphen, non-plates get no card, inverted pixels flip the theme); `PlateCardRenderTests` proves `TWPlateSans-Bold` is really in the bundle and that a rendered face reads back as the same plate through `.fast` |
+| Scanner watermark of the last five sightings (spec §8.1) | `ScanViewModel.recentWatermark` → `PlateCard.recentWatermark/recentLine` | Kit `PlateWatermarkTests`: five-line cap, newest first, 剛剛/分鐘/小時/日期 windows, and one wording per geocode state |
 
-Not done, deliberately: the TW Plate Sans redrawn plate card (spec §3 item 4b — the detail
-sheet still shows the real cropped photo), night/backlight tuning, and the device sweep.
+Not done, deliberately: night/backlight tuning and the device sweep (spec §10.2).
+
+## The plate card, and what it is not
+
+The detail page draws the recognised string back as a plate face (`PlateCardFace`, 2.37:1 like a
+real issued plate) **above** the real crop — never instead of it. Two deliberate choices:
+
+- **The theme is measured, not chosen.** `PlateCard.theme(meanLuma:)` consumes the crop's own
+  grayscale (same Rec.601 weights as the focus gate), so a night scan does not answer with a
+  glaring white card. No crop → neutral light card: a *missing* measurement must not be allowed
+  to pick the dark theme, because 0 is black.
+- **The font may not be there.** `TWPlateSans-Bold.ttf` comes from `assets/fonts/`, whose own
+  README says it is unofficial and "verify upstream terms before redistributing". So the card
+  prints which face it actually drew, and `PlateTypography.plate(_:)` falls back to the system
+  monospaced face rather than rendering nothing. Licensing is item 5 of spec §12.3 — until it is
+  settled, this build goes to TestFlight, not the App Store.
 
 ## What is measured, not assumed
 

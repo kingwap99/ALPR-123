@@ -27,9 +27,13 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>需要相機才能在现场辨識車牌；影像只在本機處理，不會上傳。</string>
+	<string>需要相機才能在現場辨識車牌；影像只在本機處理，不會上傳。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>儲存目擊地點需要位置權限；離線時仍會記錄座標，上網後再補地址。</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>TWPlateSans-Bold.ttf</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array/>
 	<key>UILaunchScreen</key>

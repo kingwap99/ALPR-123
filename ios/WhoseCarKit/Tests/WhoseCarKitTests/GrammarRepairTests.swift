@@ -42,7 +42,7 @@ struct GrammarTests {
         }
     }
 
-    @Test("I 與 O 出现在字母槽視為違規")
+    @Test("I 與 O 出現在字母槽視為違規")
     func letterWhitelist() {
         let chars = Array("IB1234")
         let bad = PlateGrammar.violations(of: String(chars), kind: .carOld)
@@ -57,7 +57,7 @@ struct GrammarTests {
 
 @Suite("PlateRepair")
 struct RepairTests {
-    @Test("probe2 實測的 A12-3456 → AI23456 会被修回來，並留下痕跡")
+    @Test("probe2 實測的 A12-3456 → AI23456 會被修回來，並留下痕跡")
     func measuredMotorcycleOneToEye() {
         let reading = PlateReader.evaluate(raw: "AI23456")
         #expect(reading.status == .repaired)

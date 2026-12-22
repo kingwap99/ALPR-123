@@ -1,6 +1,6 @@
-// Fixture 落點。XcodeGen 以 `buildPhase: resources` 複製目錄時會把內容**摊平**到 test bundle
+// Fixture 落點。XcodeGen 以 `buildPhase: resources` 複製目錄時會把內容**攤平**到 test bundle
 // 根目錄（實測：`.xctest/00_carNew_ABC1234_380px_clean.jpg`，沒有 `Fixtures/` 子目錄），
-// 所以找檔要同時接受「有子目錄」與「攤平」兩種佈局，不然測試会在換 Xcode 版本時莫名變紅。
+// 所以找檔要同時接受「有子目錄」與「攤平」兩種佈局，不然測試會在換 Xcode 版本時莫名變紅。
 import Foundation
 
 enum FixtureBundle {

@@ -41,13 +41,19 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         # Camera is the whole product, so this string is shown on first launch.
-        NSCameraUsageDescription: "需要相機才能在现场辨識車牌；影像只在本機處理，不會上傳。"
+        NSCameraUsageDescription: "需要相機才能在現場辨識車牌；影像只在本機處理，不會上傳。"
         # Spec D-6: store "who's car + where it was seen".  Coordinates are captured
         # offline; only the reverse geocode needs a network round trip.
         NSLocationWhenInUseUsageDescription: "儲存目擊地點需要位置權限；離線時仍會記錄座標，上網後再補地址。"
         # No custom cryptography: the payload never leaves the device, so export compliance is
         # answered by this key instead of a questionnaire at submission time.
         ITSAppUsesNonExemptEncryption: false
+        # 截圖比對卡（§3 之 4b）用 TW Plate Sans 重繪牌面，讓肉眼能校對辨識結果。
+        # 字體來自 assets/fonts/README.md：非官方、依公路總局新式牌照字型規格重繪，
+        # 「再散佈前請確認上游條款」——所以它出現在 §12.3 的待確認清單，且牌卡一律
+        # 保留系統字型 fallback（PlateCardView 用 Font.custom，取不到就退回 mono）。
+        UIAppFonts:
+          - TWPlateSans-Bold.ttf
         UIBackgroundModes: []
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

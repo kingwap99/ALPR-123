@@ -107,7 +107,7 @@ struct VisionRealityTests {
                 .map { abs(Int($0) - Int($1)) }
                 .reduce(0, +)
             let average = Double(mean) / Double(max(1, reference.count))
-            #expect(average < 2.0, "\(c.file) 兩條灰階路徑平均差 \(average)，通道順序或权重跑掉了")
+            #expect(average < 2.0, "\(c.file) 兩條灰階路徑平均差 \(average)，通道順序或權重跑掉了")
         }
     }
 

@@ -52,7 +52,7 @@ struct ConfidenceTests {
 
 @Suite("LockStateMachine")
 struct LockTests {
-    @Test("默认要 2 票：第一票只回報進度，第二票才入庫")
+    @Test("預設要 2 票：第一票只回報進度，第二票才入庫")
     func twoVotesNeeded() {
         var machine = LockStateMachine()
         #expect(machine.observe(observation("ABC1234"), at: 0) == nil)

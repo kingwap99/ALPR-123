@@ -12,6 +12,9 @@ struct RecordDetailView: View {
     let eventID: Int64
 
     @State private var event: PlateEvent?
+    /// 截圖比對卡（§3 之 4b）。在 `load()` 裡算一次：牌面明暗要讀截圖的像素，
+    /// 放 body 會讓每次重繪都碰一次磁碟。
+    @State private var card: PlateCardModel?
     @State private var plateDraft = ""
     @State private var noteDraft = ""
     @State private var isEditing = false
@@ -50,6 +53,15 @@ struct RecordDetailView: View {
     @ViewBuilder private func content(_ event: PlateEvent) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let card {
+                    // 牌卡與截圖並排在最上面：這兩個放在一起才是「辨識結果 vs. 實拍」的比對，
+                    // 中間隔了任何其他欄位都會讓人比不了。
+                    GroupBox("截圖比對卡") {
+                        PlateCardView(card: card, footnote: "辨識原文：\(event.plateRaw)")
+                            .padding(4)
+                    }
+                }
+
                 crop
                     .frame(maxWidth: .infinity).frame(height: 180)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -264,8 +276,9 @@ struct RecordDetailView: View {
     }
 
     private func load() async {
-        guard let row = await model.record(id: eventID) else { event = nil; return }
+        guard let row = await model.record(id: eventID) else { event = nil; card = nil; return }
         event = row
+        card = model.card(for: row)
         if !isEditing { plateDraft = row.plate }
         if noteDraft.isEmpty { noteDraft = row.note ?? "" }
     }

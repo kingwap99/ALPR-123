@@ -26,6 +26,9 @@ struct ScannerView: View {
                 VStack {
                     PhaseChip(phase: model.phase, sharpness: model.lastSharpness)
                         .padding(.top, 8)
+                    // §8.1「最近 5 筆」：讓人在按快門前後都看得到剛存了什麼，
+                    // 不用跳到紀錄頁再跳回來（那是會讓人不願用這個功能的那種摩擦）。
+                    RecentWatermark(lines: model.recentWatermark())
                     Spacer()
                     if let lock = model.lastLock {
                         LockToast(lock: lock, canRevoke: lock.revocableUntil > Date()) {
@@ -97,6 +100,29 @@ struct PhaseChip: View {
         case .searching: return .gray
         case .aligning: return .orange
         case .reading: return .blue
+        }
+    }
+}
+
+/// 掃描頁左上角的最近幾筆。空的時候整塊不畫 —— 蓋著取景框的「尚無紀錄」是純干擾。
+struct RecentWatermark: View {
+    let lines: [String]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("最近").font(.caption2).foregroundStyle(.white.opacity(0.7))
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption.monospaced()).foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+            }
+            .padding(8)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .accessibilityIdentifier("recentWatermark")
         }
     }
 }

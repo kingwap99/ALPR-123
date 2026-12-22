@@ -46,6 +46,14 @@ final class ScanViewModel {
     /// constant) to keep its crop math identical to the preview's.
     var frameSize: CGSize = CGSize(width: 1280, height: 720)
 
+    /// 掃描頁「最近 N 筆」浮水印（§8.1）。空名單回空陣列，讓整個浮水印消失，
+    /// 而不是在取景框上蓋一排「尚無紀錄」。
+    ///
+    /// - Parameter now: injectable so the wording can be tested against a fixed clock.
+    func recentWatermark(now: Date = Date(), limit: Int = 5) -> [String] {
+        PlateCard.recentWatermark(for: records.prefix(limit).map { $0 }, now: now, limit: limit)
+    }
+
     struct OverlayBox: Identifiable, Equatable {
         let id = UUID()
         var rect: CGRect
@@ -661,6 +669,23 @@ final class ScanViewModel {
     func cropURL(for event: PlateEvent) -> URL? {
         guard let path = event.imagePath else { return nil }
         return storageRoot.appendingPathComponent(path)
+    }
+
+    /// 截圖比對卡（§3 之 4b）的資料：車號決定牌面，截圖決定明暗。
+    ///
+    /// Theme comes from the crop's own pixels — the same grayscale path the focus gate uses —
+    /// so a night scan does not answer with a blinding white card that looks nothing like the
+    /// photo underneath it.  Without a crop there is nothing to measure, and the card stays
+    /// the neutral light variant rather than guessing dark from a missing reading.
+    func card(for event: PlateEvent) -> PlateCardModel? {
+        guard var card = PlateCard.model(plate: event.plate) else { return nil }
+        if let url = cropURL(for: event), let data = try? Data(contentsOf: url),
+           let buffer = PixelBufferFactory.decode(data),
+           let gray = PixelBufferFactory.grayscale(buffer),
+           let luma = PlateCard.meanLuma(ofGray: gray.gray, width: gray.width, height: gray.height) {
+            card.theme = PlateCard.theme(meanLuma: luma)
+        }
+        return card
     }
 
     private static func pixelBuffer(from image: UIImage) -> CVPixelBuffer? {
