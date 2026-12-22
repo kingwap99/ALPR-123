@@ -45,6 +45,8 @@ public struct PlateEvent: Equatable, Identifiable, Sendable {
     /// confidence semantics (see Confidence.swift).
     public var engine: String
     public var note: String?
+    /// 使用者標星。保留天數裁剪放過這些列（§8.1「標星」＋ §8.4「保留天數」）。
+    public var starred: Bool
 
     public init(id: Int64 = 0, timestamp: Date, plate: String, plateRaw: String, repairFrom: String? = nil,
                 kind: PlateKind? = nil, direction: String? = nil, confidenceRaw: Double = 0,
@@ -52,7 +54,9 @@ public struct PlateEvent: Equatable, Identifiable, Sendable {
                 detectorScore: Double? = nil, ocrMeanProb: Double? = nil, sharpness: Double? = nil,
                 boxWidthPx: Int? = nil, imagePath: String? = nil, latitude: Double? = nil,
                 longitude: Double? = nil, locationAccuracy: Double? = nil,
-                geocodeState: GeocodeState = .off, address: String? = nil, engine: String, note: String? = nil) {
+                geocodeState: GeocodeState = .off, address: String? = nil, engine: String, note: String? = nil,
+                starred: Bool = false) {
+        self.starred = starred
         self.id = id
         self.timestamp = timestamp
         self.plate = plate
@@ -84,6 +88,8 @@ public enum StoreError: Error, Equatable {
     case prepareFailed(code: Int32, sql: String)
     case stepFailed(code: Int32, sql: String)
     case migrationFailed(String)
+    /// A plate the grammar would never accept, so it must not be written at all.
+    case invalidPlate(String)
 }
 
 /// Thin, explicit SQLite wrapper (no ORM): the schema is small and the app's whole value
@@ -94,7 +100,20 @@ public actor PlateStore {
     nonisolated(unsafe) private var db: OpaquePointer?
     public let path: String
 
-    static let schemaVersion = 1
+    /// v2 adds `events.starred` and the `watched_plates` table (§8.1 / §8.3).
+    /// Bump together with a step in `migrate`: an existing database is upgraded in place and
+    /// never rebuilt, because this file is the user's only copy of their sightings (D-5).
+    static let schemaVersion = 2
+
+    /// Every read names its columns.  `ALTER TABLE ADD COLUMN` appends to the end of an
+    /// existing table, so `SELECT *` would mean different column indexes on a fresh database
+    /// and on one migrated from v1; `Column` below is the contract instead of row order.
+    static let selectColumns = """
+        id, ts_ms, plate, plate_raw, repair_from, plate_type, direction,
+        confidence_raw, confidence_gram, confidence_fused, frames_voted,
+        detector_score, ocr_mean_prob, sharpness, box_width_px, image_path,
+        lat, lon, location_accuracy, geocode_state, address, engine, note, starred
+        """
 
     /// `:memory:` works too, which is what the unit tests use.
     public init(path: String) throws {
@@ -142,18 +161,59 @@ public actor PlateStore {
           geocode_state TEXT NOT NULL DEFAULT 'off',
           address TEXT,
           engine TEXT NOT NULL DEFAULT '',
-          note TEXT
+          note TEXT,
+          starred INTEGER NOT NULL DEFAULT 0
         );
         """)
         try Self.execute(handle, "CREATE INDEX IF NOT EXISTS events_ts ON events(ts_ms DESC);")
         try Self.execute(handle, "CREATE INDEX IF NOT EXISTS events_plate ON events(plate);")
+        try Self.execute(handle, """
+        CREATE TABLE IF NOT EXISTS watched_plates(
+          plate TEXT PRIMARY KEY,
+          note TEXT,
+          notify INTEGER NOT NULL DEFAULT 1,
+          quiet_start_minute INTEGER,
+          quiet_end_minute INTEGER,
+          created_ms INTEGER NOT NULL
+        );
+        """)
 
         let v = try meta(handle, "schema_version")
         if v == nil {
             try setMeta(handle, "schema_version", String(schemaVersion))
-        } else if let v, Int(v) ?? 0 > schemaVersion {
-            throw StoreError.migrationFailed("database is newer than this build (\(v))")
+        } else {
+            let found = Int(v ?? "0") ?? 0
+            guard found <= Self.schemaVersion else {
+                throw StoreError.migrationFailed("database is newer than this build (\(v ?? "?"))")
+            }
+            // The upgrade is column-level: a v1 database already has every table this build
+            // reads, it is only missing `starred`.
+            if found < 2 {
+                try Self.addColumnIfMissing(handle, table: "events", column: "starred",
+                                            declaration: "INTEGER NOT NULL DEFAULT 0")
+            }
+            try Self.setMeta(handle, "schema_version", String(Self.schemaVersion))
         }
+    }
+
+    /// `ALTER TABLE ADD COLUMN` errors when the column already exists, and the app opens the
+    /// same file on every launch, so the existence check has to be part of the migration.
+    private static func addColumnIfMissing(_ handle: OpaquePointer?, table: String,
+                                          column: String, declaration: String) throws {
+        var existing: [String] = []
+        let stmt = try Self.prepare(handle, "PRAGMA table_info(\(table));")
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW, let name = Self.text(stmt, 1) {
+            existing.append(name)
+        }
+        guard !existing.contains(column) else { return }
+        try Self.execute(handle, "ALTER TABLE \(table) ADD COLUMN \(column) \(declaration);")
+    }
+
+    /// Schema version recorded in this file (0 = written before the meta table existed).
+    /// Exposed so a migration test can prove it read an old file rather than a fresh one.
+    public func schemaVersionOnDisk() throws -> Int {
+        try Self.meta(db, "schema_version").flatMap(Int.init) ?? 0
     }
 
     // MARK: - writes
@@ -164,8 +224,8 @@ public actor PlateStore {
         INSERT INTO events(ts_ms, plate, plate_raw, repair_from, plate_type, direction,
                            confidence_raw, confidence_gram, confidence_fused, frames_voted,
                            detector_score, ocr_mean_prob, sharpness, box_width_px, image_path,
-                           lat, lon, location_accuracy, geocode_state, address, engine, note)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
+                           lat, lon, location_accuracy, geocode_state, address, engine, note, starred)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
         """
         let stmt = try Self.prepare(db, sql)
         defer { sqlite3_finalize(stmt) }
@@ -192,6 +252,7 @@ public actor PlateStore {
         Self.bind(event.address, at: &index, stmt)
         sqlite3_bind_text(stmt, index, event.engine, -1, Self.transient); index += 1
         Self.bind(event.note, at: &index, stmt)
+        sqlite3_bind_int(stmt, index, event.starred ? 1 : 0)
 
         let code = sqlite3_step(stmt)
         guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
@@ -222,6 +283,180 @@ public actor PlateStore {
         guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
     }
 
+    /// The record screen's manual correction and star toggle (P0 #3, §8.1).  A plate is
+    /// re-checked against the grammar before it is written: this is the one place after入库
+    /// where a plate number can still change, and storing `ADF-Il0l` there would keep the
+    /// wrong number forever with no repair trace left behind.
+    @discardableResult
+    public func update(id: Int64, plate: String? = nil, note: String? = nil,
+                       starred: Bool? = nil) throws -> PlateEvent {
+        var assignments: [String] = []
+        var values: [Any] = []
+        if let plate {
+            guard let canonical = PlateGrammar.canonical(plate) else {
+                throw StoreError.invalidPlate(plate)
+            }
+            assignments.append("plate=?")
+            values.append(canonical)
+        }
+        if let note {
+            assignments.append("note=?")
+            values.append(note)
+        }
+        if let starred {
+            assignments.append("starred=?")
+            values.append(starred ? 1 : 0)
+        }
+        guard !assignments.isEmpty else {
+            guard let unchanged = try event(id: id) else { throw StoreError.invalidPlate("row \(id)") }
+            return unchanged
+        }
+        values.append(id)
+        let sql = "UPDATE events SET \(assignments.joined(separator: ", ")) WHERE id=?;"
+        let stmt = try Self.prepare(db, sql)
+        defer { sqlite3_finalize(stmt) }
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            switch value {
+            case let v as String: sqlite3_bind_text(stmt, index, v, -1, Self.transient)
+            case let v as Int: sqlite3_bind_int(stmt, index, Int32(v))
+            case let v as Int64: sqlite3_bind_int64(stmt, index, v)
+            default: sqlite3_bind_null(stmt, index)
+            }
+        }
+        let code = sqlite3_step(stmt)
+        guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
+        guard let updated = try event(id: id) else {
+            throw StoreError.stepFailed(code: code, sql: "row \(id) vanished")
+        }
+        return updated
+    }
+
+    /// 保留天數裁剪（設定頁 §8.4）。回傳被刪列的截圖相對路徑，讓呼叫端去檔案系統刪檔：
+    /// 資料庫不該假裝知道 `crops/` 被放在哪個 container。
+    /// 標星的列一律留 — 使用者特別留下的紀錄不該被一個全域開關無聲吃掉。
+    public struct PruneResult: Equatable, Sendable {
+        public var deleted: Int
+        public var imagePaths: [String]
+        public init(deleted: Int, imagePaths: [String]) {
+            self.deleted = deleted
+            self.imagePaths = imagePaths
+        }
+    }
+
+    @discardableResult
+    public func prune(olderThan cutoff: Date, keepStarred: Bool = true) throws -> PruneResult {
+        let cutoffMs = Int64(cutoff.timeIntervalSince1970 * 1000)
+        let sql = "SELECT id, image_path FROM events WHERE ts_ms < ?"
+            + (keepStarred ? " AND starred = 0;" : ";")
+        var ids: [Int64] = []
+        var paths: [String] = []
+        let stmt = try Self.prepare(db, sql)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, cutoffMs)
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            ids.append(sqlite3_column_int64(stmt, 0))
+            if let path = Self.text(stmt, 1) { paths.append(path) }
+        }
+        guard !ids.isEmpty else { return PruneResult(deleted: 0, imagePaths: []) }
+        // One transaction: a prune that dies halfway must not leave half a retention window.
+        try Self.execute(db, "BEGIN;")
+        for id in ids {
+            let delete = try Self.prepare(db, "DELETE FROM events WHERE id=?;")
+            defer { sqlite3_finalize(delete) }
+            sqlite3_bind_int64(delete, 1, id)
+            let code = sqlite3_step(delete)
+            guard code == SQLITE_DONE else {
+                try Self.execute(db, "ROLLBACK;")
+                throw StoreError.stepFailed(code: code, sql: "prune id \(id)")
+            }
+        }
+        try Self.execute(db, "COMMIT;")
+        return PruneResult(deleted: ids.count, imagePaths: paths)
+    }
+
+    // MARK: - watched plates (§8.3)
+
+    /// Add or replace a watched plate, stored in canonical form (`ADF-1101`).
+    ///
+    /// Replace, not merge: a re-watch with no `note` clears the note.  The list editor always
+    /// submits the whole row, so partial-update semantics here would only hide a missing field
+    /// instead of showing it in the saved row.
+    @discardableResult
+    public func watch(_ plate: WatchedPlate) throws -> WatchedPlate {
+        guard let canonical = PlateGrammar.canonical(plate.plate) else {
+            throw StoreError.invalidPlate(plate.plate)
+        }
+        var entry = plate
+        entry.plate = canonical
+        let sql = """
+        INSERT INTO watched_plates(plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms)
+        VALUES(?,?,?,?,?,?)
+        ON CONFLICT(plate) DO UPDATE SET note=excluded.note, notify=excluded.notify,
+               quiet_start_minute=excluded.quiet_start_minute, quiet_end_minute=excluded.quiet_end_minute;
+        """
+        let stmt = try Self.prepare(db, sql)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, canonical, -1, Self.transient)
+        Self.bind(entry.note, at: 2, stmt)
+        sqlite3_bind_int(stmt, 3, entry.notify ? 1 : 0)
+        if let start = entry.quietStartMinute { sqlite3_bind_int(stmt, 4, Int32(start)) }
+        else { sqlite3_bind_null(stmt, 4) }
+        if let end = entry.quietEndMinute { sqlite3_bind_int(stmt, 5, Int32(end)) }
+        else { sqlite3_bind_null(stmt, 5) }
+        sqlite3_bind_int64(stmt, 6, Int64(entry.created.timeIntervalSince1970 * 1000))
+        let code = sqlite3_step(stmt)
+        guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
+        return entry
+    }
+
+    public func watched() throws -> [WatchedPlate] {
+        let sql = """
+        SELECT plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms
+        FROM watched_plates ORDER BY created_ms DESC;
+        """
+        return try Self.watchedRows(try Self.prepare(db, sql))
+    }
+
+    /// Lookup that ignores hyphen and case: the row may have been typed by hand while the
+    /// match happens on a repaired read.
+    public func watched(plate: String) throws -> WatchedPlate? {
+        guard let canonical = PlateGrammar.canonical(plate) else { return nil }
+        let sql = """
+        SELECT plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms
+        FROM watched_plates WHERE plate=?;
+        """
+        let stmt = try Self.prepare(db, sql)
+        sqlite3_bind_text(stmt, 1, canonical, -1, Self.transient)
+        return try Self.watchedRows(stmt).first
+    }
+
+    @discardableResult
+    public func unwatch(plate: String) throws -> Bool {
+        guard let canonical = PlateGrammar.canonical(plate) else { return false }
+        let stmt = try Self.prepare(db, "DELETE FROM watched_plates WHERE plate=?;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, canonical, -1, Self.transient)
+        let code = sqlite3_step(stmt)
+        guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: "unwatch") }
+        return sqlite3_changes(db) > 0
+    }
+
+    private static func watchedRows(_ stmt: OpaquePointer?) throws -> [WatchedPlate] {
+        defer { sqlite3_finalize(stmt) }
+        var out: [WatchedPlate] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(WatchedPlate(
+                plate: text(stmt, 0) ?? "",
+                note: text(stmt, 1),
+                notify: sqlite3_column_int(stmt, 2) != 0,
+                quietStartMinute: Self.int(stmt, 3),
+                quietEndMinute: Self.int(stmt, 4),
+                created: Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 5)) / 1000)))
+        }
+        return out
+    }
+
     @discardableResult
     public func delete(id: Int64) throws -> Bool {
         let sql = "DELETE FROM events WHERE id=?;"
@@ -236,26 +471,51 @@ public actor PlateStore {
     // MARK: - reads
 
     public func all(limit: Int = 200, offset: Int = 0) throws -> [PlateEvent] {
-        try Self.rows(db, "SELECT * FROM events ORDER BY ts_ms DESC LIMIT ? OFFSET ?;", bind: [limit, offset])
+        try Self.rows(db, """
+            SELECT \(Self.selectColumns) FROM events ORDER BY ts_ms DESC LIMIT ? OFFSET ?;
+            """, bind: [limit, offset])
     }
 
     /// Newest-first search over plate and address; empty query returns everything.
-    public func search(_ query: String, limit: Int = 200) throws -> [PlateEvent] {
+    /// `kinds` / `starredOnly` back the record filters in §8.2: 汽車 and 機車 are each *two*
+    /// layouts (new + old), so the filter takes a set rather than one `PlateKind`.
+    public func search(_ query: String, kinds: [PlateKind] = [], starredOnly: Bool = false,
+                       limit: Int = 200) throws -> [PlateEvent] {
+        var clauses: [String] = []
+        var binds: [Any] = []
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return try all(limit: limit) }
-        let pattern = "%\(q.replacingOccurrences(of: "'", with: "''"))%"
-        return try Self.rows(db, "SELECT * FROM events WHERE plate LIKE ? OR address LIKE ? ORDER BY ts_ms DESC LIMIT ?;",
-                        bind: [pattern, pattern, limit])
+        if !q.isEmpty {
+            // Search must survive the hyphen in *both* directions: rows are stored as
+            // `ADF-1101` (spec §5 display form), people type `ADF1101`, and a paste from
+            // somewhere else arrives hyphenated.  Stripping it from the query and from the
+            // column makes all three hit.  Addresses keep the raw query.
+            clauses.append("(replace(plate, '-', '') LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\')")
+            let plateKey = Self.escapeLike(q.uppercased().replacingOccurrences(of: "-", with: ""))
+            binds.append("%\(plateKey)%")
+            binds.append("%\(Self.escapeLike(q))%")
+        }
+        if !kinds.isEmpty {
+            clauses.append("plate_type IN (" + Array(repeating: "?", count: kinds.count).joined(separator: ",") + ")")
+            binds.append(contentsOf: kinds.map(\.rawValue))
+        }
+        if starredOnly { clauses.append("starred=1") }
+        binds.append(limit)
+        let filter = clauses.isEmpty ? "" : " WHERE \(clauses.joined(separator: " AND "))"
+        return try Self.rows(db, """
+            SELECT \(Self.selectColumns) FROM events\(filter) ORDER BY ts_ms DESC LIMIT ?;
+            """, bind: binds)
     }
 
     public func event(id: Int64) throws -> PlateEvent? {
-        try Self.rows(db, "SELECT * FROM events WHERE id=?;", bind: [Int(id)]).first
+        try Self.rows(db, "SELECT \(Self.selectColumns) FROM events WHERE id=?;", bind: [Int(id)]).first
     }
 
     /// Rows whose address still owes a lookup.
     public func needingGeocode(limit: Int = 20) throws -> [PlateEvent] {
-        try Self.rows(db, "SELECT * FROM events WHERE geocode_state IN ('pending','failed') AND lat IS NOT NULL ORDER BY ts_ms DESC LIMIT ?;",
-                 bind: [limit])
+        try Self.rows(db, """
+            SELECT \(Self.selectColumns) FROM events
+            WHERE geocode_state IN ('pending','failed') AND lat IS NOT NULL ORDER BY ts_ms DESC LIMIT ?;
+            """, bind: [limit])
     }
 
     public func count() throws -> Int {
@@ -284,6 +544,15 @@ public actor PlateStore {
     // MARK: - plumbing
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    /// `%` and `_` are LIKE wildcards, so a query containing one must not silently turn into a
+    /// pattern.  Paired with `ESCAPE '\'` in `search`.  Quotes are *not* doubled: every value
+    /// is bound rather than interpolated, and the v1 habit of doubling them turned a real `'`
+    /// into two when someone searched for `O'neil`.
+    static func escapeLike(_ text: String) -> String {
+        text.replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
 
     private static func prepare(_ handle: OpaquePointer?, _ sql: String) throws -> OpaquePointer? {
         var stmt: OpaquePointer?
@@ -351,7 +620,7 @@ public actor PlateStore {
     private enum Column: Int32 {
         case id = 0, ts, plate, plateRaw, repairFrom, kind, direction
         case confRaw, confGram, confFused, framesVoted, detectorScore, ocrProb, sharpness, boxWidth
-        case imagePath, lat, lon, accuracy, geocodeState, address, engine, note
+        case imagePath, lat, lon, accuracy, geocodeState, address, engine, note, starred
     }
 
     private static func rows(_ handle: OpaquePointer?, _ sqlText: String, bind binds: [Any]) throws -> [PlateEvent] {
@@ -392,7 +661,8 @@ public actor PlateStore {
                 geocodeState: GeocodeState(rawValue: Self.text(stmt, Column.geocodeState.rawValue) ?? "off") ?? .off,
                 address: Self.text(stmt, Column.address.rawValue),
                 engine: Self.text(stmt, Column.engine.rawValue) ?? "",
-                note: Self.text(stmt, Column.note.rawValue)))
+                note: Self.text(stmt, Column.note.rawValue),
+                starred: sqlite3_column_int(stmt, Column.starred.rawValue) != 0))
         }
         return out
     }

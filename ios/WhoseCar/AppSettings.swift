@@ -11,7 +11,7 @@ final class AppSettings {
     var autoLockEnabled: Bool { didSet { defaults.set(autoLockEnabled, forKey: "autoLock") } }
     /// 同車號冷卻秒數（§6.4 點 2，對應服務端 dedupe_seconds）。
     var cooldownSeconds: Double { didSet { defaults.set(cooldownSeconds, forKey: "cooldown") } }
-    /// D-6：是否存定位。关掉之後新紀錄的 geocodeState 就是 off。
+    /// D-6：是否存定位。關掉之後新紀錄的 geocodeState 就是 off。
     var saveLocation: Bool { didSet { defaults.set(saveLocation, forKey: "saveLocation") } }
     /// 掃描用 OCR 等級，**預設 .fast**。這不是抄近路，是三筆實測（§4.1、§4.3）：
     /// 1) 14 張 fixture 修補後可用率 .fast 93% vs .accurate 100%，但
@@ -23,12 +23,18 @@ final class AppSettings {
     var showAllBoxes: Bool { didSet { defaults.set(showAllBoxes, forKey: "showAllBoxes") } }
     /// 掃描幀率上限。
     var scanFPS: Double { didSet { defaults.set(scanFPS, forKey: "scanFPS") } }
+    /// 保留天數（設定頁 §8.4）。**0 = 永久**：手持掃描器最容易踩的地雷是「昨天的紀錄不见了」，
+    /// 所以預設給 90 天而不是自動清。裁剪永遠放過標星的列（`PlateStore.prune`）。
+    var retentionDays: Int { didSet { defaults.set(retentionDays, forKey: "retentionDays") } }
+    /// 監控名單命中時要不要發本地通知（P0 #5）。關掉只是不響，名單仍然過濾紀錄。
+    var notifyWatched: Bool { didSet { defaults.set(notifyWatched, forKey: "notifyWatched") } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
             "autoLock": true, "cooldown": 30.0, "saveLocation": true,
             "fastScan": true, "showAllBoxes": false, "scanFPS": 8.0,
+            "retentionDays": 90, "notifyWatched": true,
         ])
         autoLockEnabled = defaults.bool(forKey: "autoLock")
         cooldownSeconds = defaults.double(forKey: "cooldown")
@@ -36,6 +42,8 @@ final class AppSettings {
         fastScan = defaults.bool(forKey: "fastScan")
         showAllBoxes = defaults.bool(forKey: "showAllBoxes")
         scanFPS = defaults.double(forKey: "scanFPS")
+        retentionDays = defaults.integer(forKey: "retentionDays")
+        notifyWatched = defaults.bool(forKey: "notifyWatched")
     }
 
     /// Translate settings into the kit's policy object; single place where a user choice

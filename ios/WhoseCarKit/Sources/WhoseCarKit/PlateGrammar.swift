@@ -178,6 +178,13 @@ public enum PlateGrammar {
         return String(chars[0..<kind.hyphenAfter]) + "-" + String(chars[kind.hyphenAfter...])
     }
 
+    /// Canonical form for storage and lookup, `nil` when no P0 layout fits even after repair.
+    /// Everything a human types goes through here before it is written (record correction,
+    /// watched list), so a typo like `ADF-Il0l` cannot become a permanent row.
+    public static func canonical(_ text: String) -> String? {
+        PlateReader.evaluate(raw: text).plate
+    }
+
     /// 0...1: how much of the string is legal for its layout.  Reported per read so the
     /// UI can show "grammar confidence" separately from model confidence (spec §9).
     public static func grammarScore(of normalized: String) -> Double {

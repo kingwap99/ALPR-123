@@ -12,11 +12,15 @@ let package = Package(
         .library(name: "WhoseCarKit", targets: ["WhoseCarKit"]),
         // `swift run vision-probe Tests/WhoseCarKitTests/Fixtures` prints what Apple Vision
         // really reads for every fixture; the accuracy numbers in spec §4 come from here.
-        .executable(name: "vision-probe", targets: ["VisionProbe"])
+        .executable(name: "vision-probe", targets: ["VisionProbe"]),
+        // `swift run shot-ocr /tmp/shot.png` reads a screenshot back with the same OCR and
+        // grammar the app uses — how the no-camera simulator builds get checked by eye.
+        .executable(name: "shot-ocr", targets: ["ShotOCR"])
     ],
     targets: [
         .target(name: "WhoseCarKit"),
         .executableTarget(name: "VisionProbe", dependencies: ["WhoseCarKit"]),
+        .executableTarget(name: "ShotOCR", dependencies: ["WhoseCarKit"]),
         .testTarget(name: "WhoseCarKitTests", dependencies: ["WhoseCarKit"],
                     resources: [.copy("Fixtures")])
     ]

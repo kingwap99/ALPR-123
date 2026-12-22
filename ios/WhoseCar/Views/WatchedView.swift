@@ -1,0 +1,199 @@
+// 監控名單頁（規格 §8.3，P0 #5）：車號 → 是否通知／靜默時段。
+//
+// The page prints *why* a plate would not ring (WatchDecision.Reason).  A quiet window that
+// swallows a notification with no explanation is indistinguishable from a broken app, and the
+// user cannot tell whether to trust the feature.
+import SwiftUI
+import WhoseCarKit
+
+struct WatchedView: View {
+    @Bindable var model: ScanViewModel
+    @State private var entries: [WatchedPlate] = []
+    @State private var draft = ""
+    @State private var noteDraft = ""
+    @State private var error: String?
+    @State private var status = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TextField("車號，例：ADF-1101", text: $draft)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.characters)
+                                .font(.body.monospaced())
+                            Button("加入") { add() }.buttonStyle(.borderedProminent)
+                                .disabled(PlateGrammar.canonical(draft) == nil)
+                        }
+                        TextField("備註（可留空）", text: $noteDraft)
+                        if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                        else if !draft.isEmpty, let canonical = PlateGrammar.canonical(draft) {
+                            Text("會存成 \(canonical)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("加入監控")
+                } footer: {
+                    Text("命中時發本地通知；汽車 ABC-1234／AB-1234、機車 1234-ABC／A12-3456 都可以。\n\(status)")
+                        .font(.caption)
+                }
+
+                Section("名單（\(entries.count)）") {
+                    if entries.isEmpty {
+                        ContentUnavailableView("還沒有監控的車號", systemImage: "bell.slash",
+                                               description: Text("從這裡輸入，或在紀錄頁按「加入監控」"))
+                    }
+                    ForEach(entries) { entry in
+                        Row(model: model, entry: entry, changed: reload)
+                    }
+                    .onDelete(perform: remove)
+                }
+            }
+            .navigationTitle("監控名單")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { Task { await model.refreshNotificationStatus() } }
+                        label: { Image(systemName: "bell.badge") }
+                }
+            }
+            .task { await reload() }
+            .refreshable { await reload() }
+        }
+    }
+
+    private func add() {
+        error = nil
+        Task {
+            if let problem = await model.watch(plate: draft, note: noteDraft.isEmpty ? nil : noteDraft) {
+                error = problem
+            } else {
+                draft = ""
+                noteDraft = ""
+            }
+            await reload()
+        }
+    }
+
+    private func remove(at offsets: IndexSet) {
+        for index in offsets {
+            let plate = entries[index].plate
+            Task { await model.unwatch(plate: plate); await reload() }
+        }
+    }
+
+    private func reload() async {
+        entries = await model.watchedPlates()
+        await model.refreshNotificationStatus()
+        status = "通知權限：\(model.notificationStatusText)"
+    }
+
+    private struct Row: View {
+        let model: ScanViewModel
+        let entry: WatchedPlate
+        let changed: () async -> Void
+
+        @State private var decision: WatchDecision?
+        // `DatePicker` with `.hourAndMinute` binds to `Date`, not to minutes, so the row keeps
+        // `Date` and converts at the two edges.  Minutes are what the kit and SQLite store.
+        @State private var showQuiet = false
+        @State private var start = WatchedView.date(minutes: 23 * 60)
+        @State private var end = WatchedView.date(minutes: 7 * 60)
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(entry.plate).font(.headline.monospaced())
+                    if let note = entry.note, !note.isEmpty {
+                        Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Toggle("通知", isOn: notifyBinding)
+                        .labelsHidden()
+                }
+                Toggle("靜默時段", isOn: $showQuiet)
+                    .onChange(of: showQuiet) { _, on in commit(quiet: on) }
+                if showQuiet {
+                    DatePicker("開始", selection: $start, displayedComponents: .hourAndMinute)
+                        .onChange(of: start) { _, _ in commit(quiet: true) }
+                    DatePicker("結束", selection: $end, displayedComponents: .hourAndMinute)
+                        .onChange(of: end) { _, _ in commit(quiet: true) }
+                    Text("跨午夜也可以（例 23:00–07:00 只在睡覺時不響）")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                if let decision {
+                    Label(decisionText(decision), systemImage: decision.shouldNotify ? "bell.badge" : "bell.slash")
+                        .font(.caption)
+                        .foregroundStyle(decision.shouldNotify ? .green : .secondary)
+                }
+            }
+            .padding(.vertical, 2)
+            .task {
+                // Seed the wheels from the stored row; a row that has no quiet window keeps
+                // the default 23:00–07:00 as a starting point, not as an applied rule.
+                if let start = entry.quietStartMinute, let end = entry.quietEndMinute {
+                    showQuiet = true
+                    self.start = WatchedView.date(minutes: start)
+                    self.end = WatchedView.date(minutes: end)
+                }
+                await refresh()
+            }
+        }
+
+        private var notifyBinding: Binding<Bool> {
+            Binding(get: { entry.notify }, set: { value in
+                Task {
+                    _ = await model.watch(plate: entry.plate, note: entry.note, notify: value,
+                                          quiet: quietWindow)
+                    await changed()
+                }
+            })
+        }
+
+        private var quietWindow: (Int, Int)? {
+            guard showQuiet else { return nil }
+            return (WatchedView.minutes(start), WatchedView.minutes(end))
+        }
+
+        private func commit(quiet: Bool) {
+            Task {
+                _ = await model.watch(plate: entry.plate, note: entry.note, notify: entry.notify,
+                                      quiet: quiet ? quietWindow : nil)
+                await changed()
+            }
+        }
+
+        private func refresh() async {
+            decision = await model.watchDecision(plate: entry.plate)
+        }
+
+        private func decisionText(_ decision: WatchDecision) -> String {
+            switch decision.reason {
+            case .notify: return "現在會通知"
+            case .globallyOff: return "設定頁的通知開關是關的"
+            case .mutedByPlate: return "這塊牌的通知被關掉"
+            case .notWatched: return "名單裡找不到這塊牌（車號格式不對？）"
+            case .quiet(let start, let end):
+                return "靜默中 \(WatchedView.minutesText(start))–\(WatchedView.minutesText(end))"
+            }
+        }
+    }
+
+    static func minutesText(_ minute: Int) -> String {
+        String(format: "%02d:%02d", minute / 60, minute % 60)
+    }
+
+    static func date(minutes: Int) -> Date {
+        var components = DateComponents()
+        components.hour = min(23, max(0, minutes / 60))
+        components.minute = min(59, max(0, minutes % 60))
+        return Calendar.current.date(from: components) ?? Date()
+    }
+
+    static func minutes(_ date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+}

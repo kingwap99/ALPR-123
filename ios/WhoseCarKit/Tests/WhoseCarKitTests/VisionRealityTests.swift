@@ -7,6 +7,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import Vision
 import WhoseCarKit
 
 struct VisionRealityTests {
@@ -230,6 +231,32 @@ struct VisionRealityTests {
         #expect(reading.plate == "ADF-1101", "Vision 讀成 \(adf)，修補後 \(reading.plate ?? "nil")")
         #expect(reading.repairs.contains(where: { $0.rule.contains("欄位級別") }),
                 "痕跡要寫明是欄位級別修正：\(reading.repairs)")
+    }
+
+    @Test("實測語言清單：預設 .fast 一個中文都沒有，所以中文只能被丟掉、不能被依賴")
+    func languageSupportIsHonest() throws {
+        // Measured 2026-12-23 with `shot-ocr` (SHOT_OCR_SUPPORTED=1) on 27.3:
+        //   fast     = en-US,fr-FR,it-IT,de-DE,es-ES,pt-BR
+        //   accurate = the above + zh-Hans,zh-Hant,yue-*,ko-KR,ja-JP,…
+        // So the `zh-Hant` in the app's list only does something after the user switches to
+        // .accurate in settings; at the default level a 台灣 label line simply never appears.
+        // Assert the consequence, not the list, so a future OS that adds Chinese to `.fast`
+        // does not turn this into a false alarm.
+        let fast = try VNRecognizeTextRequest.supportedRecognitionLanguages(for: .fast, revision: 3)
+        print("VISION-LANGS fast=\(fast.joined(separator: ","))")
+        #expect(fast.contains("en-US"),
+                "車號本體是拉丁字母加數字，en-US 不在清單裡整個 P0 就壞了：\(fast)")
+
+        // `PlateGrammar.normalize` keeps only A–Z/0–9, which means Chinese is dropped rather
+        // than rejected.  Two things have to be true for that to be safe: Chinese noise must
+        // not turn into a plate, and the digits left behind must still fail the layouts.
+        for noise in ["台北市中正區", "小客車出租", "營業中 0800-123-456", "汽修 0412345678 換油"] {
+            let candidate = PlateGrammar.canonical(noise)
+            #expect(candidate == nil, "中文雜訊被判成車牌：\(noise) → \(candidate ?? "-")")
+        }
+        // The one case where dropping Chinese is deliberate: Vision merged the label line and
+        // the plate into a single row, and recovering `ADF1101` beats throwing the frame away.
+        #expect(PlateGrammar.canonical("台灣 ADF1101") == "ADF-1101")
     }
 }
 #endif

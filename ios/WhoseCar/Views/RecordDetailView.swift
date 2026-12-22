@@ -1,28 +1,66 @@
-// 詳情頁：把「憑什麼存這筆」全部攤開（raw text、修補痕跡、三種信心度、投票幀數、定位狀態）。
-// 規格 §5 要求修補痕跡可見，這一頁就是那個要求的實作。
+// 詳情頁（規格 §8.1–§8.2）：把「憑什麼存這筆」全部攤開，並且讓使用者改得動。
+//
+// Two things this page exists for beyond display: the manual correction flow (P0 #3) and the
+// audit trail (§5).  A wrong plate that cannot be fixed turns one bad OCR into a permanent
+// record, and a repaired plate with no explanation trains the user to distrust every number.
 import MapKit
 import SwiftUI
 import WhoseCarKit
 
 struct RecordDetailView: View {
     @Bindable var model: ScanViewModel
-    let event: PlateEvent
+    let eventID: Int64
+
+    @State private var event: PlateEvent?
+    @State private var plateDraft = ""
+    @State private var noteDraft = ""
+    @State private var isEditing = false
+    @State private var feedback: String?
+    @State private var watchFeedback: String?
 
     var body: some View {
+        Group {
+            if let event {
+                content(event)
+            } else {
+                ContentUnavailableView("這張紀錄已經被刪除", systemImage: "questionmark.folder")
+            }
+        }
+        .navigationTitle("紀錄")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let event {
+                    Button {
+                        Task {
+                            await model.setStarred(event, !event.starred)
+                            await load()
+                        }
+                    } label: {
+                        Image(systemName: event.starred ? "star.fill" : "star")
+                            .foregroundStyle(event.starred ? .yellow : .secondary)
+                    }
+                    .accessibilityLabel(event.starred ? "取消標星" : "標星")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ event: PlateEvent) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 crop
                     .frame(maxWidth: .infinity).frame(height: 180)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
-                Text(event.plate).font(.system(size: 40, weight: .bold, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .center)
+                plateBlock(event)
 
                 GroupBox("判讀") {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                         row("型別", event.kind?.label ?? "未分類")
                         row("原始 OCR", event.plateRaw)
-                        row("修補痕跡", repairsText)
+                        row("修補痕跡", repairsText(event))
                         row("引擎", event.engine)
                         row("投票幀數", "\(event.framesVoted)")
                     }
@@ -52,14 +90,14 @@ struct RecordDetailView: View {
                             Label("座標尚未取得", systemImage: "location.circle")
                         case .pending:
                             Label("座標已存，地址待補（上網後自動補一次）", systemImage: "location.circle")
-                            coords
+                            coords(event)
                         case .failed:
                             Label("地址補檔失敗，可重試", systemImage: "exclamationmark.markmap")
-                            coords
-                            Button("重試地址") { Task { await model.backfillAddresses() } }
+                            coords(event)
+                            Button("重試地址") { Task { await model.backfillAddresses(); await load() } }
                         case .resolved:
                             Label(event.address ?? "—", systemImage: "mappin")
-                            coords
+                            coords(event)
                         }
                     }
                     .font(.callout)
@@ -76,28 +114,118 @@ struct RecordDetailView: View {
                     .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 12))
                 }
 
-                if let note = event.note, !note.isEmpty {
-                    GroupBox("備註") { Text(note).frame(maxWidth: .infinity, alignment: .leading) }
-                }
+                noteBlock(event)
+                actions(event)
 
                 Text(event.timestamp, format: .dateTime.year().month().day().hour().minute())
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding()
         }
-        .navigationTitle("紀錄")
-        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The plate, plus the correction form.  The draft is validated as the user types so the
+    /// only way to press 儲存 is with something the grammar accepts — `PlateStore.update`
+    /// checks again, because that is the boundary that actually protects the database.
+    @ViewBuilder private func plateBlock(_ event: PlateEvent) -> some View {
+        VStack(spacing: 6) {
+            if isEditing {
+                TextField("ABC-1234", text: $plateDraft)
+                    .font(.system(size: 34, weight: .bold, design: .monospaced))
+                    .multilineTextAlignment(.center)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.characters)
+                    .padding(10)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                Text(plateHint)
+                    .font(.caption).foregroundStyle(plateIsLegal ? Color.green : Color.orange)
+                HStack {
+                    Button("取消") { isEditing = false }
+                    Spacer()
+                    Button("儲存", action: save)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!plateIsLegal)
+                }
+            } else {
+                Text(event.plate).font(.system(size: 40, weight: .bold, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                Button("修正車號") {
+                    plateDraft = event.plate
+                    isEditing = true
+                }
+                .font(.callout)
+            }
+            if let feedback {
+                Text(feedback).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var plateIsLegal: Bool { PlateGrammar.canonical(plateDraft) != nil }
+
+    private var plateHint: String {
+        guard !plateDraft.isEmpty else { return "輸入車號，例：ABC-1234、A12-3456" }
+        guard let canonical = PlateGrammar.canonical(plateDraft) else {
+            return "目前格式還不像車號（汽車 ABC-1234／AB-1234，機車 1234-ABC／A12-3456）"
+        }
+        return canonical == plateDraft.uppercased()
+            ? "格式正確"
+            : "會存成 \(canonical)"
+    }
+
+    @ViewBuilder private func noteBlock(_ event: PlateEvent) -> some View {
+        GroupBox("備註") {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("這台車為什麼要記下來", text: $noteDraft, axis: .vertical)
+                    .lineLimit(2...4)
+                    .font(.callout)
+                HStack {
+                    Button("存備註") {
+                        Task {
+                            feedback = await model.correct(id: event.id, plate: event.plate, note: noteDraft)
+                            await load()
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    @ViewBuilder private func actions(_ event: PlateEvent) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                Task {
+                    watchFeedback = await model.watch(plate: event.plate)
+                    await load()
+                }
+            } label: {
+                Label("加入監控", systemImage: "bell.badge")
+            }
+            ShareLink(item: model.shareText(for: event)) {
+                Label("分享這筆", systemImage: "square.and.arrow.up")
+            }
+            if let url = model.cropURL(for: event) {
+                ShareLink(item: url) { Label("截圖", systemImage: "photo") }
+            }
+        }
+        .buttonStyle(.bordered)
+        if let watchFeedback {
+            Text(watchFeedback).font(.caption).foregroundStyle(.red)
+        }
     }
 
     @ViewBuilder private var crop: some View {
-        if let url = ScanViewModel.cropURL(for: event), let image = UIImage(contentsOfFile: url.path) {
+        if let url = event.flatMap(model.cropURL(for:)), let image = UIImage(contentsOfFile: url.path) {
             Image(uiImage: image).resizable().scaledToFit()
         } else {
             Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder private var coords: some View {
+    @ViewBuilder private func coords(_ event: PlateEvent) -> some View {
         if let lat = event.latitude, let lon = event.longitude {
             Text(String(format: "%.5f, %.5f　精度 %@m", lat, lon,
                         event.locationAccuracy.map { String(format: "%.0f", $0) } ?? "?"))
@@ -105,7 +233,7 @@ struct RecordDetailView: View {
         }
     }
 
-    private var repairsText: String {
+    private func repairsText(_ event: PlateEvent) -> String {
         let repairs = RepairTrace.decode(event.repairFrom)
         guard !repairs.isEmpty else { return "未修改" }
         return repairs.map(\.description).joined(separator: "、")
@@ -118,5 +246,27 @@ struct RecordDetailView: View {
         }
     }
 
-    private func percent(_ value: Double) -> String { "\\(Int((value * 100).rounded()))%" }
+    private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
+
+    private func save() {
+        let draft = plateDraft
+        Task {
+            // `eventID`, not `event?.id`: the row can be deleted while the keyboard is up, and
+            // then there is nothing to save into.
+            if let problem = await model.correct(id: eventID, plate: draft, note: noteDraft) {
+                feedback = problem
+            } else {
+                feedback = nil
+                isEditing = false
+            }
+            await load()
+        }
+    }
+
+    private func load() async {
+        guard let row = await model.record(id: eventID) else { event = nil; return }
+        event = row
+        if !isEditing { plateDraft = row.plate }
+        if noteDraft.isEmpty { noteDraft = row.note ?? "" }
+    }
 }

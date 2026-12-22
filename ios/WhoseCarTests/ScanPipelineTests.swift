@@ -152,7 +152,7 @@ struct ScanPipelineTests {
     /// 清晰度那一段的成本必須跟「車牌框」成比例，不能跟整張圖成比例。
     ///
     /// 這是 §4.4 那筆開銷的看守：掃描迴圈曾經每幀花 89 ms 在「把 1280x720 轉灰階」上，
-    /// 而 OCR 本身只有 15 ms。改成只轉車牌框之後这一段必須掉一個量級，否则說明有人又把
+    /// 而 OCR 本身只有 15 ms。改成只轉車牌框之後這一段必須掉一個量級，否則說明有人又把
     /// 全圖轉換塞回熱路徑，8 fps 預算（§6.1）會被同一個地方吃掉。
     @Test("清晰度的成本只付在車牌框上，不是整張圖")
     func focusCostIsProportionalToThePlateNotTheFrame() throws {
@@ -207,6 +207,10 @@ struct ScanPipelineTests {
         let shown = try #require(model.overlayBoxes.first)
         #expect(shown.tooFar && !shown.accepted, "該標成『太遠』而不是可用：\(shown)")
         #expect(shown.label == "ABC-1254", "疊層要誠實顯示它讀到什麼，實測 \(shown.label)")
+        // In-memory and on-disk have to agree: a rejected box that still reached SQLite would
+        // reappear in the record list after a restart, where no distance gate is re-checked.
+        let storedRows = try await store.all()
+        #expect(storedRows.isEmpty, "太遠的牌不該進資料庫：\(storedRows.map(\.plate))")
     }
 
     /// Turning off location (spec D-6 switch) has to be visible in the row, not silently stored.
@@ -220,5 +224,10 @@ struct ScanPipelineTests {
         let row = try #require(model.records.first)
         #expect(row.geocodeState == .off)
         #expect(row.latitude == nil)
+        // Read the stored row back: the switch must survive a restart, not just quiet the
+        // view model for this session.
+        let stored = try #require(await store.all().first)
+        #expect(stored.geocodeState == .off, "資料庫裡這筆的 geocodeState 該是 off")
+        #expect(stored.latitude == nil, "關了定位還寫座標，等於開關沒用")
     }
 }

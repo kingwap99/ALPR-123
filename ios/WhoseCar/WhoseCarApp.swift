@@ -44,6 +44,8 @@ struct RootView: View {
                 .tabItem { Label("掃描", systemImage: "viewfinder") }
             RecordsView(model: model)
                 .tabItem { Label("紀錄", systemImage: "list.bullet.rectangle") }
+            WatchedView(model: model)
+                .tabItem { Label("名單", systemImage: "bell.badge") }
             SettingsView(model: model)
                 .tabItem { Label("設定", systemImage: "gearshape") }
         }

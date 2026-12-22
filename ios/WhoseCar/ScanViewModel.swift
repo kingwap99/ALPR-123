@@ -24,9 +24,21 @@ final class ScanViewModel {
     var statusMessage: String?
     var isScanning = false
     var lastSharpness: Double = 0
+    /// 診斷頁（§8.5）：最近 200 幀的分段耗時。用環狀緩衝而不是每幀都算 p95，
+    /// 因為這一頁要在掃描進行中一直開著。
+    private(set) var stageTimings: [StageTiming] = []
+    struct StageTiming: Equatable, Sendable {
+        var detectMs: Double
+        var focusMs: Double
+        var totalMs: Double
+    }
     /// Engine counters for the current engine, for the debug UI and the tests.
     var engineHealthSnapshot: (frames: Int, emptyStreak: Int, slowestMs: Double, lastError: String?) {
         engine.health.snapshot
+    }
+    /// 分位數只在這裡算一次，UI 與測試讀同一個數字。
+    var timingSummary: TimingSummary {
+        LatencyStats.summary(stageTimings.map(\.totalMs), detect: stageTimings.map(\.detectMs))
     }
 
     /// Pixel size of the frame the overlay boxes are expressed in.  The preview layer is
@@ -56,6 +68,10 @@ final class ScanViewModel {
     // MARK: collaborators
 
     let settings: AppSettings
+    /// Root for crop files.  An instance value (not `Application Support` hardcoded in three
+    /// places) so a test can point the whole write/delete path at a temporary directory —
+    /// otherwise "prune deleted the row but left the JPEG" is untestable.
+    let storageRoot: URL
     /// Exposed for the preview layer; everything else stays internal.
     let camera = CameraService()
     private let location = LocationService()
@@ -68,9 +84,14 @@ final class ScanViewModel {
     private var boxFilter: PlateBoxFilter
     private let calendar = Calendar.current
 
-    init(store: PlateStore, settings: AppSettings = AppSettings()) {
+    static let defaultStorageRoot = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+
+    init(store: PlateStore, settings: AppSettings = AppSettings(),
+         storageRoot: URL = ScanViewModel.defaultStorageRoot) {
         self.store = store
         self.settings = settings
+        self.storageRoot = storageRoot
         let started = VisionPlateEngine(level: settings.fastScan ? .fast : .accurate)
         self.engine = started
         self.engineName = started.name
@@ -94,6 +115,10 @@ final class ScanViewModel {
             try camera.start()
             isScanning = true
             await reloadRecords()
+            // Retention runs once per launch, before the first frame: pruning while the
+            // shutter is busy would make a lock stutter for no reason.
+            let pruned = await pruneIfNeeded()
+            if pruned > 0 { statusMessage = "已按保留天數清掉 \(pruned) 筆舊紀錄" }
             scanTask?.cancel()
             scanTask = Task { [weak self] in await self?.scanLoop() }
         } catch {
@@ -138,13 +163,19 @@ final class ScanViewModel {
         let buffer = frame.buffer
         frameSize = CGSize(width: frame.width, height: frame.height)
         let now = uptime
+        // `uptime` is `systemUptime`: monotonic, in seconds, and already what the pipeline
+        // stamps frames with, so a diagnostic number and a cooldown check cannot disagree.
+        let frameStarted = uptime
         // No whole-frame grayscale any more.  Measured on the iPhone 17 simulator (spec §4.4):
         // converting all of 1280x720 costs ~89 ms while the OCR itself is ~15 ms, and §4.2
         // showed the whole-frame focus number is not even a number we could gate on (clean
         // plates score 0.18–0.22 there, below any sane threshold).  Focus is now converted and
         // measured per candidate box — ~270x140, i.e. a few milliseconds.
 
+        let engineStarted = uptime
         let candidates = await engine.recognize(frame)
+        let detectMs = (uptime - engineStarted) * 1_000
+        var focusMs: Double = 0
         let calibration = engine.boxCalibration
         struct Pending {
             let candidate: EngineCandidate
@@ -168,8 +199,13 @@ final class ScanViewModel {
         }
         var measured: [Int: Double] = [:]
         for index in order.prefix(Self.sharpnessBudgetPerFrame) {
+            let focusStarted = uptime
             measured[index] = Self.measureSharpness(buffer: buffer, plateBox: pending[index].plateBox)
+            focusMs += (uptime - focusStarted) * 1_000
         }
+        stageTimings.append(StageTiming(detectMs: detectMs, focusMs: focusMs,
+                                       totalMs: (uptime - frameStarted) * 1_000))
+        if stageTimings.count > 200 { stageTimings.removeFirst(stageTimings.count - 200) }
 
         var boxes: [OverlayBox] = []
         var tooFarInView = false
@@ -335,7 +371,7 @@ final class ScanViewModel {
             let id = try await store.insert(draft)
             // Crop the plate, not Vision's text line: the raw box cuts the top and bottom of
             // the metal plate off, which is exactly what a user wants to see as evidence.
-            let path = try? Self.writeCrop(jpeg: jpeg, buffer: buffer,
+            let path = try? writeCrop(jpeg: jpeg, buffer: buffer,
                                            box: candidate.plateRect(using: engine.boxCalibration), id: id)
             if let path {
                 try await store.attachImage(id: id, path: path)
@@ -347,15 +383,143 @@ final class ScanViewModel {
             await reloadRecords()
             scheduleRevoke(for: plate, until: revocableUntil)
             if settings.saveLocation, stamp.lat != nil { await geocode(id: id) }
+            // The notice goes out after the geocode attempt so it can carry an address when
+            // the device happens to be online; offline it says 地點待補 instead of nothing.
+            await notifyIfWatched(id: id, plate: plate, kind: kind)
         } catch {
             statusMessage = "入庫失敗：\(error.localizedDescription)"
         }
     }
 
+    // MARK: retention, correction, watch list, export (spec §8.2–§8.4)
+
+    /// 依設定的保留天數裁剪，回傳刪掉的筆數。`retentionDays == 0` 是「永久」，直接回 0。
+    @discardableResult
+    func pruneIfNeeded() async -> Int {
+        guard settings.retentionDays > 0 else { return 0 }
+        let cutoff = Date().addingTimeInterval(-Double(settings.retentionDays) * 86_400)
+        guard let result = try? await store.prune(olderThan: cutoff) else { return 0 }
+        for path in result.imagePaths { removeCrop(path: path) }
+        if result.deleted > 0 { await reloadRecords() }
+        return result.deleted
+    }
+
+    /// 標星。回傳更新後的列，讓呼叫端可以直接替換清單上的那一項。
+    @discardableResult
+    func setStarred(_ event: PlateEvent, _ starred: Bool) async -> PlateEvent? {
+        let updated = try? await store.update(id: event.id, starred: starred)
+        await reloadRecords()
+        return updated
+    }
+
+    /// 手動修正車號／備註。回傳給使用者看的話，不回傳 Swift 錯誤。
+    /// Grammar validation happens inside `PlateStore.update`, so a typo cannot be saved at all.
+    func correct(id: Int64, plate: String, note: String?) async -> String? {
+        do {
+            _ = try await store.update(id: id, plate: plate, note: note)
+            await reloadRecords()
+            return nil
+        } catch StoreError.invalidPlate(let bad) {
+            return "「\(bad)」不是合法車號（例：ABC-1234、AB-1234、1234-ABC、A12-3456）"
+        } catch {
+            return "儲存失敗：\(error.localizedDescription)"
+        }
+    }
+
+    func watchedPlates() async -> [WatchedPlate] {
+        (try? await store.watched()) ?? []
+    }
+
+    /// Notification permission, read for the settings/list screens.  The app never blocks on
+    /// this: a denied permission means the record still exists, it just does not ring.
+    var notificationStatusText: String { NotificationService.statusText }
+
+    func refreshNotificationStatus() async {
+        await NotificationService.refreshStatus()
+    }
+
+    func requestNotificationAuthorization() async {
+        _ = await NotificationService.requestAuthorization()
+    }
+
+    /// 加入／更新監控名單。車號不合法時回傳給使用者看的話。
+    func watch(plate: String, note: String? = nil, notify: Bool = true,
+               quiet: (Int, Int)? = nil) async -> String? {
+        do {
+            _ = try await store.watch(WatchedPlate(plate: plate, note: note, notify: notify,
+                                                   quietStartMinute: quiet?.0, quietEndMinute: quiet?.1))
+            return nil
+        } catch StoreError.invalidPlate(let bad) {
+            return "「\(bad)」不是可監控的車號格式"
+        } catch {
+            return "寫入名單失敗：\(error.localizedDescription)"
+        }
+    }
+
+    func unwatch(plate: String) async {
+        _ = try? await store.unwatch(plate: plate)
+        NotificationService.cancel(plate: plate)
+    }
+
+    /// Where a watched plate rang or stayed quiet, and why — the list page shows this so the
+    /// rule is not invisible (quiet hours that silently swallow a buzz look like a bug).
+    func watchDecision(plate: String) async -> WatchDecision {
+        let entry = try? await store.watched(plate: plate)
+        return WatchDecision.evaluate(entry: entry, plate: plate, now: Date(),
+                                      enabled: settings.notifyWatched)
+    }
+
+    enum ExportFormat: String, CaseIterable, Identifiable {
+        case csv, json
+        var id: String { rawValue }
+        var label: String { self == .csv ? "CSV" : "JSON" }
+        var fileExtension: String { rawValue }
+    }
+
+    /// Write the whole record set next to the database and hand back a URL for the share sheet.
+    /// `nil` means nothing to export or the write failed; the caller says so instead of
+    /// presenting an empty sheet.
+    func exportURL(format: ExportFormat) async -> URL? {
+        let rows = (try? await store.all(limit: 100_000)) ?? []
+        guard !rows.isEmpty else { return nil }
+        let stamp = PlateExport.timestamp.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let name = "誰的車-\(stamp).\(format.fileExtension)"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            let data: Data
+            switch format {
+            case .csv: data = Data(PlateExport.csv(rows).utf8)
+            case .json: data = try PlateExport.json(rows)
+            }
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            statusMessage = "匯出失敗：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// One record's share text (spec §8.2 「單筆分享」).
+    func shareText(for event: PlateEvent) -> String { PlateExport.shareText(event) }
+
+    private func notifyIfWatched(id: Int64, plate: String, kind: PlateKind?) async {
+        guard settings.notifyWatched else { return }
+        let decision = await watchDecision(plate: plate)
+        guard decision.shouldNotify else { return }
+        let row = (try? await store.event(id: id)) ?? PlateEvent(timestamp: Date(), plate: plate,
+                                                                 plateRaw: plate, engine: engineName)
+        let text = WatchPolicy.notificationText(plate: plate, kind: kind, address: row.address,
+                                               at: Date())
+        await NotificationService.deliver(title: text.title, body: text.body, identifier: plate)
+        // A second, harder buzz: the list is exactly the plates the user cares about, and at a
+        // doorway the phone is usually in a pocket, not on screen.
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 1.0)
+    }
+
     /// Delete one record and its reference crop (used by the list's swipe-to-delete).
     func delete(_ event: PlateEvent) async {
         _ = try? await store.delete(id: event.id)
-        Self.removeCrop(path: event.imagePath)
+        removeCrop(path: event.imagePath)
         await reloadRecords()
     }
 
@@ -368,13 +532,27 @@ final class ScanViewModel {
         records = (try? await store.all(limit: 200)) ?? []
     }
 
+    /// Filtered list for the record screen.  This goes to SQLite instead of filtering the
+    /// in-memory array so the query path the kit tests cover is the same one users hit —
+    /// including the hyphen-insensitive plate match.
+    func records(matching query: String, kinds: [PlateKind] = [],
+                 starredOnly: Bool = false, limit: Int = 200) async -> [PlateEvent] {
+        (try? await store.search(query, kinds: kinds, starredOnly: starredOnly, limit: limit)) ?? []
+    }
+
+    /// Single row for the detail screen, re-read after every edit so what is on screen is what
+    /// is in the database.
+    func record(id: Int64) async -> PlateEvent? {
+        try? await store.event(id: id)
+    }
+
     /// Undo inside the revoke window: delete the row and clear the cooldown so a re-scan
     /// of the same car works immediately (spec §6.4 point 1).
     func revokeLastLock() async {
         guard let last = lastLock, let row = records.first(where: { $0.plate == last.plate }) else { return }
         lockMachine.revoke(plate: last.plate)
         _ = try? await store.delete(id: row.id)
-        Self.removeCrop(path: row.imagePath)
+        removeCrop(path: row.imagePath)
         lastLock = nil
         await reloadRecords()
     }
@@ -428,11 +606,11 @@ final class ScanViewModel {
 
     /// Crop the plate out of the frame for the record's reference image.  Falls back to a
     /// full-frame JPEG when the crop cannot be produced, so no record loses its evidence.
-    private static func writeCrop(jpeg: Data?, buffer: CVPixelBuffer, box: CGRect, id: Int64) throws -> String? {
+    private func writeCrop(jpeg: Data?, buffer: CVPixelBuffer, box: CGRect, id: Int64) throws -> String? {
         let directory = try cropDirectory()
         let url = directory.appendingPathComponent("\(id).jpg")
         if let jpeg, let image = UIImage(data: jpeg) {
-            let crop = scaledCrop(of: image, box: box, bufferSize: CGSize(
+            let crop = Self.scaledCrop(of: image, box: box, bufferSize: CGSize(
                 width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
             guard let data = crop.jpegData(compressionQuality: 0.85) else { return nil }
             try data.write(to: url)
@@ -441,10 +619,13 @@ final class ScanViewModel {
         let ci = CIImage(cvPixelBuffer: buffer)
         let context = CIContext()
         // The calibrated plate rectangle can hang off the edge of the frame for a plate near
-        // the border; an out-of-extent rect makes `createCGImage` return nil, so clamp first.
-        let scaled = CGRect(x: box.minX, y: box.minY,
-                            width: max(8, box.width), height: max(8, box.height))
-            .intersection(ci.extent) ?? ci.extent
+        // the border; an out-of-extent rect makes `createCGImage` return nil.  `intersection`
+        // is *not* optional — it returns `.null` when the boxes miss — so test for that
+        // explicitly instead of writing a `??` fallback that could never fire.
+        let clipped = CGRect(x: box.minX, y: box.minY,
+                             width: max(8, box.width), height: max(8, box.height))
+            .intersection(ci.extent)
+        let scaled = (clipped.isNull || clipped.width < 8 || clipped.height < 8) ? ci.extent : clipped
         if let cg = context.createCGImage(ci, from: scaled) {
             try UIImage(cgImage: cg).jpegData(compressionQuality: 0.85)?.write(to: url)
         } else {
@@ -459,29 +640,27 @@ final class ScanViewModel {
         let scaleX = CGFloat(cg.width) / max(1, bufferSize.width)
         let scaleY = CGFloat(cg.height) / max(1, bufferSize.height)
         let bounds = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
-        let rect = CGRect(x: box.minX * scaleX, y: box.minY * scaleY,
-                          width: max(8, box.width * scaleX), height: max(8, box.height * scaleY))
-            .intersection(bounds) ?? bounds
+        let clipped = CGRect(x: box.minX * scaleX, y: box.minY * scaleY,
+                             width: max(8, box.width * scaleX), height: max(8, box.height * scaleY))
+            .intersection(bounds)
+        let rect = (clipped.isNull || clipped.width < 8 || clipped.height < 8) ? bounds : clipped
         return UIImage(cgImage: cg.cropping(to: rect) ?? cg)
     }
 
-    private static func cropDirectory() throws -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("crops", isDirectory: true)
+    private func cropDirectory() throws -> URL {
+        let dir = storageRoot.appendingPathComponent("crops", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    static func removeCrop(path: String?) {
+    func removeCrop(path: String?) {
         guard let path else { return }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(at: base.appendingPathComponent(path))
+        try? FileManager.default.removeItem(at: storageRoot.appendingPathComponent(path))
     }
 
-    static func cropURL(for event: PlateEvent) -> URL? {
+    func cropURL(for event: PlateEvent) -> URL? {
         guard let path = event.imagePath else { return nil }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(path)
+        return storageRoot.appendingPathComponent(path)
     }
 
     private static func pixelBuffer(from image: UIImage) -> CVPixelBuffer? {

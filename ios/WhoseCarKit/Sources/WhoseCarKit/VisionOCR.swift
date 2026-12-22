@@ -42,8 +42,13 @@ public struct VisionLine: Sendable {
 /// (measured below in VisionOCRTests) and it removes the actor hop from the scan loop.
 public struct VisionOCR: Sendable {
     public var level: VisionLevel
-    /// `zh-Hant` is in the list because a plate can carry a country/rental label line;
-    /// en-US keeps the alphanumeric rows honest.
+    /// `en-US` is the load-bearing entry: plate bodies are Latin letters plus digits.
+    /// `zh-Hant` is there for the label lines a plate can carry (台灣 / 營業車), but measured
+    /// on 27.3 (`shot-ocr`, SHOT_OCR_SUPPORTED=1) **`.fast` supports no Chinese at all**
+    /// (en-US,fr-FR,it-IT,de-DE,es-ES,pt-BR), so at the default level those rows never appear
+    /// and only `.accurate` — offered in settings — can read them.  Nothing may depend on it:
+    /// `PlateGrammar.normalize` keeps A–Z/0–9 only, so Chinese in a line is dropped, and
+    /// `VisionRealityTests.languageSupportIsHonest` pins both halves of that behaviour.
     public var languages: [String]
     /// Drop readings Vision itself is sure are noise before the grammar check.
     public var minConfidence: Double

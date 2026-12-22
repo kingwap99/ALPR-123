@@ -19,6 +19,9 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: true
     SWIFT_STRICT_CONCURRENCY: complete
+    # Single-size 1024 icon (iOS 18 does not need the @2x/@3x set).  Regenerate with
+    # `tools/venv/bin/python tools/make_app_icon.py`; App Store upload fails without an icon.
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 packages:
   WhoseCarKit:
     path: WhoseCarKit
@@ -42,12 +45,17 @@ targets:
         # Spec D-6: store "who's car + where it was seen".  Coordinates are captured
         # offline; only the reverse geocode needs a network round trip.
         NSLocationWhenInUseUsageDescription: "儲存目擊地點需要位置權限；離線時仍會記錄座標，上網後再補地址。"
+        # No custom cryptography: the payload never leaves the device, so export compliance is
+        # answered by this key instead of a questionnaire at submission time.
+        ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: []
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # P0 UI strings are Traditional Chinese only (spec §3 non-goal: 多語言).
+        # The English name 誰的車 → "Whose Car?" is App Store metadata (spec §14), not an
+        # in-app localization, so claiming `en` here would promise strings that do not exist.
         CFBundleLocalizations:
           - zh-Hant
-          - en
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kingwap99.whosecar
@@ -66,15 +74,28 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kingwap99.whosecar.tests
         GENERATE_INFOPLIST_FILE: true
+  WhoseCarUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: WhoseCarUITests
+    dependencies:
+      - target: WhoseCar
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kingwap99.whosecar.uitests
+        GENERATE_INFOPLIST_FILE: true
 schemes:
   WhoseCar:
     build:
       targets:
         WhoseCar: all
         WhoseCarTests: [test]
+        WhoseCarUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - WhoseCarTests
+        - WhoseCarUITests
