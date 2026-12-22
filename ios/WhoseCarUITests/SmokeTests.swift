@@ -6,17 +6,35 @@
 // the test name.
 import XCTest
 
+// `@MainActor` because every `XCUIApplication` query and `tap()` is main-actor isolated.
+// Measured in a clean clone, where nothing is cached and the whole target recompiles: without
+// this annotation a dozen `#ActorIsolatedCall` warnings point at every line that touches the
+// screen.  Two attempts to put the launch in `setUpWithError()` failed instead — it is a
+// `nonisolated` XCTest requirement, so touching the app from there warned first
+// (`sending 'self' risks causing data races`) and, wrapped in `MainActor.assumeIsolated`,
+// errored the same way: handing a non-Sendable test case to a main-actor closure is exactly
+// the race the checker is complaining about.  So each case launches what it drives (below),
+// which keeps one rule: anything with a screen is main-actor, end to end.
+@MainActor
 final class SmokeTests: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUpWithError() throws {
+    nonisolated override func setUpWithError() throws {
+        // Only a `Bool` crosses here, so nothing is being sent between actors.
         continueAfterFailure = false
-        app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
-        app.launch()
+    }
+
+    /// Launch once per case and wait for something tappable — sleeping instead would make a
+    /// slow store open look like a UI failure, and a fast one hide a real one.
+    private func launchApp() -> XCUIApplication {
+        if let app { return app }
+        let application = XCUIApplication()
+        application.launchArguments += ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        application.launch()
+        app = application
         allowLocationIfNeeded()
-        // Wait for the tab bar instead of sleeping: nothing can be tapped before the store opens.
         XCTAssertTrue(tab("掃描").waitForExistence(timeout: 30), "啟動後看不到分頁列")
+        return application
     }
 
     private func tab(_ name: String) -> XCUIElement { app.tabBars.buttons[name] }
@@ -65,6 +83,8 @@ final class SmokeTests: XCTestCase {
     }
 
     func testAllFourTabsOpen() throws {
+        let app = launchApp()
+        _ = app
         for name in ["掃描", "紀錄", "名單", "設定"] {
             XCTAssertTrue(tab(name).exists, "分頁 \(name) 不見了")
             tab(name).tap()
@@ -76,6 +96,7 @@ final class SmokeTests: XCTestCase {
     }
 
     func testWatchListAcceptsPlateFromKeyboard() throws {
+        let app = launchApp()
         tab("名單").tap()
         let field = app.textFields["車號，例：ADF-1101"]
         XCTAssertTrue(field.waitForExistence(timeout: 15), "名單頁沒有車號輸入框")
@@ -92,6 +113,8 @@ final class SmokeTests: XCTestCase {
     }
 
     func testSettingsShowsRetentionExportAndDiagnostics() throws {
+        let app = launchApp()
+        _ = app
         tab("設定").tap()
         // Confirm we are actually on the settings page before blaming it for a missing row.
         XCTAssertTrue(find("自動入庫"), "點設定之後看不到掃描區塊，可能是分頁沒切過去")
