@@ -1,0 +1,10 @@
+{
+  "plate_detector": {
+    "converted": false,
+    "error": "ValueError('Unable to determine the type of the model, i.e. the source framework. Please provide the value of argument \"source\", from one of [\"tensorflow\", \"pytorch\", \"milinternal\"]. Note that model conversion requires the source package that generates the model. Please make sure you have the appropriate version of source package installed. E.g., if you\\'re converting model originally trained with"
+  },
+  "ocr": {
+    "converted": false,
+    "error": "TypeError(\"dtype=<class 'numpy.uint8'> is unsupported for inputs/outputs of the model\")"
+  }
+}

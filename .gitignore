@@ -11,3 +11,16 @@ active_camera.json
 roi.json
 .DS_Store
 *.egg-info/
+
+# spike binaries
+scripts/ios_spike/out/ocr_sweep
+scripts/ios_spike/out/vision_test
+
+# iOS: generated projects and build outputs (regenerate with `xcodegen generate`)
+.build/
+ios/*.xcodeproj/
+*.xcresult/
+
+# Python spike environments and downloaded weights
+tools/venv/
+tools/__pycache__/

@@ -1,0 +1,58 @@
+{
+  "latency": {
+    "detector_cpu": {
+      "p50": 17.2,
+      "p95": 19.0
+    },
+    "ocr_cpu": {
+      "p50": 2.0,
+      "p95": 2.2
+    },
+    "detector_coreml_ep": {
+      "p50": 2.3,
+      "p95": 2.9
+    },
+    "ocr_coreml_ep": {
+      "p50": 9.5,
+      "p95": 10.7
+    }
+  },
+  "curve": {
+    "60": {
+      "detected": "5/8",
+      "exact": "5/8",
+      "char_acc": 62.5,
+      "median_box_px": 69
+    },
+    "90": {
+      "detected": "3/8",
+      "exact": "3/8",
+      "char_acc": 37.5,
+      "median_box_px": 105
+    },
+    "120": {
+      "detected": "5/8",
+      "exact": "4/8",
+      "char_acc": 60.7,
+      "median_box_px": 133
+    },
+    "180": {
+      "detected": "8/8",
+      "exact": "7/8",
+      "char_acc": 98.2,
+      "median_box_px": 204
+    },
+    "260": {
+      "detected": "8/8",
+      "exact": "6/8",
+      "char_acc": 96.4,
+      "median_box_px": 303
+    },
+    "400": {
+      "detected": "8/8",
+      "exact": "5/8",
+      "char_acc": 94.6,
+      "median_box_px": 506
+    }
+  }
+}
