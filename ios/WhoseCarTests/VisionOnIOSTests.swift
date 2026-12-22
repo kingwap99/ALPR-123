@@ -1,4 +1,4 @@
-// 跑在 iOS（模拟器/真機）上的驗證測試。
+// 跑在 iOS（模擬器/真機）上的驗證測試。
 //
 // Kit 那支 `VisionRealityTests` 已經在 macOS 用真 Vision 跑過，但 P0 的交付目標是手機：
 // Vision 的模型、ANE 委派、可用語言在 iOS 上是另一套實作。這一支把同一批 fixture 帶進
@@ -56,7 +56,7 @@ struct VisionOnIOSTests {
                 Issue.record("\(c.file): \(line.text) → \(plate ?? "nil")，期望 \(c.expected)")
             }
         }
-        #expect(checked >= 13, "應該要跑 13 張够大的 fixture，實測 \(checked)")
+        #expect(checked >= 13, "應該要跑 13 張夠大的 fixture，實測 \(checked)")
         // Measured here: 13/13.  One case of slack for OS-model drift between releases.
         #expect(usable >= checked - 1, "iOS Vision 可用率 \(usable)/\(checked)")
         latencies.sort()

@@ -114,7 +114,7 @@ struct LockTests {
         #expect(kind == .motorcycleOld)
     }
 
-    @Test("5 秒內撤銷後，同車號可以立刻重扫")
+    @Test("5 秒內撤銷後，同車號可以立刻重掃")
     func revokeClearsCooldown() {
         var machine = LockStateMachine()
         _ = machine.forceLock(observation("ABC1234"), at: 0)

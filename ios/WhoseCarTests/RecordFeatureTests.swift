@@ -117,7 +117,7 @@ struct RecordFeatureTests {
         let header = text.split(whereSeparator: \.isNewline).first?.replacingOccurrences(of: "\u{FEFF}", with: "")
         #expect(header?.components(separatedBy: ",").count == PlateExport.columns.count)
 
-        // 空資料庫不該產生一個只有標題的檔，然後讓使用者传一個空的出去
+        // 空資料庫不該產生一個只有標題的檔，然後讓使用者傳一個空的出去
         _ = try await store.delete(id: 1)
         #expect(await model.exportURL(format: .json) == nil)
     }

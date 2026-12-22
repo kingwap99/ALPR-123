@@ -82,7 +82,7 @@ struct VisionRealityTests {
                         "\(c.file) 應該被距離閘門擋掉，實測 \(verdict)")
             }
         }
-        #expect(accepted == 13, "13 張够大的fixture都該過閘，實測 \(accepted)")
+        #expect(accepted == 13, "13 張夠大的fixture都該過閘，實測 \(accepted)")
     }
 
     /// Two code paths (direct BGRA walk vs CoreImage round trip) means two chances to disagree,
@@ -170,7 +170,7 @@ struct VisionRealityTests {
             let region = SharpnessEstimator.normalized(full.gray, width: full.width, height: full.height,
                                                        region: plate)
             guard let crop = PixelBufferFactory.grayscale(buffer, croppedTo: plate) else {
-                Issue.record("車牌框裁不动：\(c.file) \(plate)"); continue
+                Issue.record("車牌框裁不動：\(c.file) \(plate)"); continue
             }
             let cropped = SharpnessEstimator.normalized(crop.gray, width: crop.width, height: crop.height)
             // Boundary handling differs by one pixel ring, so the numbers must track closely.
@@ -186,7 +186,7 @@ struct VisionRealityTests {
         // Measured: worst gap < 0.01; clean min ≈0.65; blurry ≈0.009.
         print("CROP-GAP worst=\(worstGap) cleanMin=\(cleanMin) blurryMax=\(blurryMax) gate=\(gate)")
         #expect(worstGap < 0.05, "最大差距 \(worstGap)")
-        #expect(cleanMin >= gate * 3, "清晰圖在裁切路徑下只剩 \(cleanMin)，閘門 \(gate) 太贴近")
+        #expect(cleanMin >= gate * 3, "清晰圖在裁切路徑下只剩 \(cleanMin)，閘門 \(gate) 太貼近")
         #expect(blurryMax >= 0 && blurryMax < gate, "失焦圖被裁切路徑抬到 \(blurryMax)")
     }
 

@@ -172,7 +172,7 @@ struct LockToast: View {
             }
             Spacer()
             if canRevoke {
-                Button("撤销", action: revoke).buttonStyle(.borderedProminent)
+                Button("撤銷", action: revoke).buttonStyle(.borderedProminent)
             }
         }
         .padding(12)

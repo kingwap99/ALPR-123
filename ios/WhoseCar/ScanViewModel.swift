@@ -155,6 +155,66 @@ final class ScanViewModel {
         boxFilter = Self.boxFilter(for: engine)
     }
 
+    // MARK: 沒有相機也要能跑通知路徑（測試／QA 用）
+
+    /// Launch argument that fires one watched-plate sighting at startup:
+    /// `-WhoseCarSimulateHit ADF1101`.
+    ///
+    /// The simulator has no camera, so without a hook like this the whole notification path —
+    /// permission, banner text, foreground presentation — has never once been executed on any
+    /// machine in this repo.  A test-only argument, read once at launch, nothing about it runs
+    /// when the flag is absent.
+    static let simulateHitArgument = "-WhoseCarSimulateHit"
+
+    static var simulatedHitPlate: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: simulateHitArgument),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// `-WhoseCarSimulateHitDelay 6` — seconds to wait before the notice goes out.
+    ///
+    /// A UI test cannot assert a banner that landed while it was still waiting for the tab bar,
+    /// so the delay is part of the hook rather than a `sleep` inside the test.
+    static let simulateHitDelayArgument = "-WhoseCarSimulateHitDelay"
+
+    static var simulatedHitDelaySeconds: Double {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: simulateHitDelayArgument),
+              index + 1 < arguments.count, let value = Double(arguments[index + 1]) else { return 0 }
+        return min(max(0, value), 60)
+    }
+
+    /// Put one sighting through the real path: make sure the plate is on the list, store the
+    /// record, reload the lists, then take the same `notifyIfWatched` step a camera frame takes.
+    /// It deliberately does not fake the notification — it calls the same `NotificationService`
+    /// the scan loop calls, so what a UI test sees is what a doorway sighting produces.
+    func runSimulatedSighting(rawPlate: String, notifyAfter delay: Double = 0) async {
+        guard let plate = PlateGrammar.canonical(rawPlate) else {
+            statusMessage = "模擬車號不可用：\(rawPlate)"
+            return
+        }
+        do {
+            if try await store.watched(plate: plate) == nil {
+                _ = try await store.watch(WatchedPlate(plate: plate, note: "啟動參數模擬"))
+            }
+        } catch {
+            statusMessage = "模擬寫名單失敗：\(error.localizedDescription)"
+            return
+        }
+        let event = PlateEvent(timestamp: Date(), plate: plate, plateRaw: rawPlate, engine: "simulated")
+        guard let id = try? await store.insert(event) else {
+            statusMessage = "模擬入庫失敗"
+            return
+        }
+        await reloadRecords()
+        if delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+        await notifyIfWatched(id: id, plate: plate, kind: PlateGrammar.layout(of: plate))
+    }
+
     // MARK: scan loop
 
     private func scanLoop() async {

@@ -1,4 +1,4 @@
-// 使用者可调的掃描參數。預設值全部來自規格，不是憑感覺填的。
+// 使用者可調的掃描參數。預設值全部來自規格，不是憑感覺填的。
 import Foundation
 import Observation
 import WhoseCarKit
@@ -19,11 +19,11 @@ final class AppSettings {
     /// 3) iOS 27.3 模擬器上 .accurate 對其中一張 fixture **完全沒回框**。
     /// 手持掃描要的是每幀都穩定出結果，所以預設走 .fast，`.accurate` 留給靜態補拍。
     var fastScan: Bool { didSet { defaults.set(fastScan, forKey: "fastScan") } }
-    /// 除錯疊層：把 Vision 所有文字框都畫出來，用来判定是不是框太緊。
+    /// 除錯疊層：把 Vision 所有文字框都畫出來，用來判定是不是框太緊。
     var showAllBoxes: Bool { didSet { defaults.set(showAllBoxes, forKey: "showAllBoxes") } }
     /// 掃描幀率上限。
     var scanFPS: Double { didSet { defaults.set(scanFPS, forKey: "scanFPS") } }
-    /// 保留天數（設定頁 §8.4）。**0 = 永久**：手持掃描器最容易踩的地雷是「昨天的紀錄不见了」，
+    /// 保留天數（設定頁 §8.4）。**0 = 永久**：手持掃描器最容易踩的地雷是「昨天的紀錄不見了」，
     /// 所以預設給 90 天而不是自動清。裁剪永遠放過標星的列（`PlateStore.prune`）。
     var retentionDays: Int { didSet { defaults.set(retentionDays, forKey: "retentionDays") } }
     /// 監控名單命中時要不要發本地通知（P0 #5）。關掉只是不響，名單仍然過濾紀錄。

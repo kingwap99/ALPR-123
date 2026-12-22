@@ -123,9 +123,9 @@ struct SettingsView: View {
                 }
 
                 Section("關於") {
-                    Text("誰的車 0.1.0 — 車牌辨識完全在本機進行，不上传影像。")
+                    Text("誰的車 0.1.0 — 車牌辨識完全在本機進行，不上傳影像。")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("辨識用 Apple Vision（系統內建，不带第三方模型權重）。P1 的 ONNX 路線等授權結案再上（規格 §12.3）。")
+                    Text("辨識用 Apple Vision（系統內建，不帶第三方模型權重）。P1 的 ONNX 路線等授權結案再上（規格 §12.3）。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }

@@ -262,7 +262,7 @@ fixture 放進 test bundle，在 App 的執行環境裡重跑（`ios/WhoseCarTes
 - 8 fps 的預算是一個幀 125 ms；p50 ~28 ms 表示熱路徑有 ~4 倍餘裕，瓶頸已經不在這裡。
   三個數字的差距在 ±1 ms，所以這條預算不會因為機器抖一下就紅。
 - 「只轉車牌框」能省是因為 §4.2 第 1 點：全圖灰階那 89 ms 算出來的數字（0.18–0.22）本來就不能當閘門用。
-- 換路徑不准改語意：`VisionRealityTests.croppedSharpnessMatchesRegion` 實測裁切版與區域版的
+- 換路徑不準改語意：`VisionRealityTests.croppedSharpnessMatchesRegion` 實測裁切版與區域版的
   清晰度最大差距 **0.0086**，14 張無一張跨過閘門兩側。
 - 清晰度是「每個框都要算」的，所以有一筆預算上限（`sharpnessBudgetPerFrame = 8`），
   且優先算文法像車牌的框；招牌再多也不會把預算排光。
@@ -293,7 +293,7 @@ fixture 放進 test bundle，在 App 的執行環境裡重跑（`ios/WhoseCarTes
    「丟掉」而不是「拒絕」。`VisionRealityTests.languageSupportIsHonest` 兩邊都釘住：
    `台北市中正區`／`小客車出租`／`營業中 0800-123-456`／`汽修 0412345678 換油` 都不能變成車號，
    而 `台灣 ADF1101`（Vision 把標示行和車牌併成一行）**要**還原成 `ADF-1101`。
-   斷言的是後果而不是清單本身，将来系統把中文加進 `.fast` 時不會誤報。
+   斷言的是後果而不是清單本身，將來系統把中文加進 `.fast` 時不會誤報。
 
 ## 5. 車牌文法規格（iOS 與伺服器都要改）
 ## 5. 車牌文法規格（iOS 與伺服器都要改）
@@ -381,9 +381,9 @@ AVCaptureSession 1280x720@15（偵測層）
 ```
 
 **兩段式解析度對 CCT-XS 是必要的，但不是通用的**。CCT-XS 的輸入在 config 裡寫死 `img_height: 64` /
-`img_width: 128`，把一张 56px 的模糊小圖放大到 128px **不會多出任何細節**。
+`img_width: 128`，把一張 56px 的模糊小圖放大到 128px **不會多出任何細節**。
 所以細節只能在鏡頭端就有：偵測用 720p（省電、ANE 友善），
-一旦車牌框穩定就改用 4K 格式影格（或 `AVCapturePhotoOutput` 取一张）再裁車牌做 OCR。
+一旦車牌框穩定就改用 4K 格式影格（或 `AVCapturePhotoOutput` 取一張）再裁車牌做 OCR。
 
 但這條**不能套到 Vision 上**：同一個「裁切再 OCR」在 Vision `.fast` 上把可用率從 93% 打到 7%，
 `.accurate` 從 100% 打到 79%（§4.2）。差別在於 CCT-XS 的輸入本來就是車牌裁切圖，
@@ -513,7 +513,7 @@ event(id, ts, plate, plate_raw, repair_from, plate_type, direction?,
 > （`PlateCardView`，在詳情頁**最上面**與實拍裁切圖並排，不是滑入、也不是取代）已做。
 > 工作距離提示已用 `太遠，靠近一點` + 框標實現。
 
-1. **掃描頁（主）**：取景（後鏡頭）、掃描框開關、穩定度環、實體快門钮（§6.4 第 3 點）、
+1. **掃描頁（主）**：取景（後鏡頭）、掃描框開關、穩定度環、實體快門鈕（§6.4 第 3 點）、
    目前工作距離指示（太近/剛好/太遠）、最近 5 筆浮水印。
    狀態機：`搜尋中 → 對準中(偵測到車牌) → 辨識中(N/M 幀) → 已鎖定(震動+入庫)`；
    `已鎖定` 卡片可直接改字/標星/加註/分享。低光自動開手電筒提示。
@@ -565,7 +565,7 @@ p50 15.8 / p95 16.3 ms（§4.2、§4.3），整條 `processFrame` p50 28 ms；
    人工標地面真值，進 Git-LFS 或 SMB，不在 CI 上下載。現有 repo 裡只有一張 `work/sample.jpg`
    （且不是車牌照），所以現在完全沒有可回歸的圖片基準 — 這是第 0 工作項。
 2. **雙軌 A/B**：同一批圖同時跑（a）iOS 端（b）`alpr_gate.py` 用的 Python 管線，
-   輸出 `plate/ocr_text/confidence/timing` 的 JSONL，用同一支比對脚本報差異。
+   輸出 `plate/ocr_text/confidence/timing` 的 JSONL，用同一支比對腳本報差異。
 3. **轉換無損檢查**：CoreML vs ONNX 逐字符 diff（第 6.2 節）。
 4. **UI 測試**：掃描狀態機、修正流程、保留天數裁剪、匯出內容。
 5. **真機矩陣**：iPhone 13 / 15 Pro / SE3（或 XS）各一台，含 iOS 18.x 小版本差異記錄。
@@ -633,7 +633,7 @@ vibe coding，所以**不排工時、不估人日**。留下來的是順序與�
 2. **OCR 對台灣車牌的真實表現尚未證實**（§5）。先寫完三頁 UI 才發現正確率不夠，
    要回頭 fine-tune 或改雙引擎，前面的排版是白工的。
 3. **模型授權是上架硬門檻**（§12.3）。查不到就要換模型，換模型會動到輸入尺寸與前後處理。
-   → 本輪的處置：P0 用 Apple Vision（系統自带，無再散佈問題），把這條從發布路徑上摘掉；
+   → 本輪的處置：P0 用 Apple Vision（系統自帶，無再散佈問題），把這條從發布路徑上摘掉；
    自帶模型的 P1 等授權結案再上。
 
 最容易卡住的三件事（按經驗，不是估算）：CoreML 輸出格式要在 Swift 端重寫後處理、
@@ -727,7 +727,7 @@ D-8 決定上架，這條就從「注意事項」變成**會卡發布的檢查�
    Verify upstream terms before redistributing the font or using it commercially」，而它引用的上游是
    公路總局的字型規格 PDF 與 `KuoFuKai/Taiwan_License_Plate_Recognition` — **兩邊都沒有給我可散佈的書面授權**。
    所以現在：**牌卡一定印出實際使用的字型**，取不到時退回系統等寬字型（功能不中斷），
-   授權結案前不要把這版丢進 App Store。若查不到，退路是把牌卡改成純系統字型渲染（一個常數的事），
+   授權結案前不要把這版丟進 App Store。若查不到，退路是把牌卡改成純系統字型渲染（一個常數的事），
    辨識與資料流都不受影響，因為牌面文字來自 `PlateGrammar.canonical`，不是字型。
 
 repo 現有 README 已經自己寫過一句「`fast-alpr`、`open-image-models` 與其模型授權是分開的，

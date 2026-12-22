@@ -54,7 +54,7 @@ struct ScanPipelineTests {
         #expect(model.records.count == 1, "暖機後兩票該入庫（用了 \(attempts) 幀）")
         #expect(attempts <= 3, "不該超過 1+3 幀還鎖不上：\(attempts)")
         #expect(model.engineHealthSnapshot.frames == attempts + 1,
-                "引擎計數要對得上实际呼叫次數")
+                "引擎計數要對得上實際呼叫次數")
 
         let row = try #require(model.records.first)
         #expect(row.plate == "ADF-1101", "入庫車號 \(row.plate)")

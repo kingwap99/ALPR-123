@@ -1,4 +1,4 @@
-// 診斷頁（§8.5）与 §9 KPI 用的分位數。
+// 診斷頁（§8.5）與 §9 KPI 用的分位數。
 //
 // Why this is in the kit: the KPI table states p95 numbers, and a p95 computed three different
 // ways in three screens is not a KPI.  Nearest-rank is what the spec's wording ("p95") means

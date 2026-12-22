@@ -284,7 +284,7 @@ public actor PlateStore {
     }
 
     /// The record screen's manual correction and star toggle (P0 #3, §8.1).  A plate is
-    /// re-checked against the grammar before it is written: this is the one place after入库
+    /// re-checked against the grammar before it is written: this is the one place after入庫
     /// where a plate number can still change, and storing `ADF-Il0l` there would keep the
     /// wrong number forever with no repair trace left behind.
     @discardableResult

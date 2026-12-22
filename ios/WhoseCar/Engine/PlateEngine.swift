@@ -69,7 +69,7 @@ enum EngineError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .weightsMissing(let names):
-            return "找不到模型權重 \(names.joined(separator: ", "))。授權狀態未確認（規格 §12.3），請把 .onnx 放进 App 的 Documents/Models/。"
+            return "找不到模型權重 \(names.joined(separator: ", "))。授權狀態未確認（規格 §12.3），請把 .onnx 放進 App 的 Documents/Models/。"
         case .runtimeUnavailable(let detail):
             return "ONNX Runtime 未連結：\(detail)"
         }

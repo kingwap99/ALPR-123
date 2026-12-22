@@ -233,7 +233,7 @@ struct RetentionTests {
         let fixed = try await store.update(id: id, plate: "adf 1102", note: "人工改成 1102")
         #expect(fixed.plate == "ADF-1102")
         #expect(fixed.note == "人工改成 1102")
-        // plate_raw 不动：那是引擎實際讀到的字，改了沒辦法回溯
+        // plate_raw 不動：那是引擎實際讀到的字，改了沒辦法回溯
         #expect(fixed.plateRaw == "ADF1101")
         do {
             _ = try await store.update(id: id, plate: "TOYOTA")

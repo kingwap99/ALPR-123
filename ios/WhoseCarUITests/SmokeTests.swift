@@ -26,29 +26,37 @@ final class SmokeTests: XCTestCase {
 
     /// Launch once per case and wait for something tappable — sleeping instead would make a
     /// slow store open look like a UI failure, and a fast one hide a real one.
-    private func launchApp() -> XCUIApplication {
+    private func launchApp(extraArguments: [String] = []) -> XCUIApplication {
         if let app { return app }
         let application = XCUIApplication()
         application.launchArguments += ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"]
+        application.launchArguments += extraArguments
         application.launch()
         app = application
-        allowLocationIfNeeded()
+        allowSystemAlerts()
         XCTAssertTrue(tab("掃描").waitForExistence(timeout: 30), "啟動後看不到分頁列")
         return application
     }
 
     private func tab(_ name: String) -> XCUIElement { app.tabBars.buttons[name] }
 
-    /// First launch asks for location.  The alert belongs to Springboard, so without tapping it
-    /// through Springboard's own handle every later query fails with a confusing timeout.
-    private func allowLocationIfNeeded() {
+    /// First launch asks for location, and `-WhoseCarSimulateHit` asks for notifications.
+    /// The alerts belong to Springboard, so without tapping them through Springboard's own
+    /// handle every later query fails with a confusing timeout.  Exact labels only: the
+    /// reject button is 「不允許」, which any `CONTAINS` match would happily tap too.
+    private func allowSystemAlerts() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for title in ["使用App期間允許", "允許一次", "允許"] {
-            let button = springboard.buttons[title]
-            if button.waitForExistence(timeout: 3) {
-                button.tap()
-                return
+        for _ in 0..<4 {
+            var tapped = false
+            for title in ["使用App期間允許", "允許一次", "允許"] {
+                let button = springboard.buttons[title]
+                if button.waitForExistence(timeout: 2) {
+                    button.tap()
+                    tapped = true
+                    break
+                }
             }
+            if !tapped { return }
         }
     }
 
@@ -123,5 +131,38 @@ final class SmokeTests: XCTestCase {
                                 ("匯出 CSV", "P0 #7 匯出")] {
             XCTAssertTrue(find(fragment), "設定頁少了「\(fragment)」— \(why)")
         }
+    }
+
+    /// 監控名單命中時的橫幅（P0 #5、§8.3）。
+    ///
+    /// This is the one user-visible promise in the app that no camera means no way to test —
+    /// until `-WhoseCarSimulateHit` put a sighting through the same `notifyIfWatched` call the
+    /// scan loop makes.  Asserting the *title* (`看見 ADF-1101`) rather than the plate on its own
+    /// is deliberate: the scanner's own 最近幾筆 watermark also prints ADF-1101, and matching
+    /// that would let the test pass with no notification at all.
+    func testWatchedPlateHitShowsBanner() throws {
+        // Six seconds of delay is the test's own setup: the notice must land *after* this case
+        // has the tab bar on screen and is looking for it, not during app launch.
+        // The flag name is spelled out rather than imported: a UI test target should not need
+        // the app's types on screen just to pass a launch argument.
+        let app = launchApp(extraArguments: ["-WhoseCarSimulateHit", "adf1101",
+                                             "-WhoseCarSimulateHitDelay", "6"])
+        let banner = "看見 ADF-1101"
+        let mine = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", banner))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            .staticTexts.matching(NSPredicate(format: "label CONTAINS %@", banner))
+        if mine.firstMatch.waitForExistence(timeout: 20) { return }
+
+        // The banner is temporary by design; a delivered notice outlives it in the
+        // notification centre, so pull that down before declaring the hit invisible.
+        app.swipeDown()
+        let inCentre = mine.firstMatch.waitForExistence(timeout: 5)
+            || springboard.firstMatch.waitForExistence(timeout: 15)
+        if !inCentre {
+            // Whatever the tree actually said beats a one-line guess at why it failed.
+            NSLog("banner-miss app: \(app.staticTexts.allElementsBoundByIndex.map(\.label).prefix(40))")
+            NSLog("banner-miss springboard: \(springboard.staticTexts.allElementsBoundByIndex.map(\.label).prefix(40))")
+        }
+        XCTAssertTrue(inCentre, "模擬命中之後，橫幅與通知中心都找不到「\(banner)」")
     }
 }

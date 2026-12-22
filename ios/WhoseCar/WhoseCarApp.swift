@@ -27,7 +27,19 @@ struct WhoseCarApp: App {
     private func bootstrap() async {
         do {
             let store = try StoreLocation.open()
-            model = ScanViewModel(store: store)
+            let started = ScanViewModel(store: store)
+            model = started
+            // Before the first frame, not "whenever a screen opens": the rule decides how a hit
+            // is shown, and the first hit must already obey it.
+            NotificationService.installForegroundPresentation()
+            if let plate = ScanViewModel.simulatedHitPlate {
+                // The simulated hit is the one moment asking for permission is free: the alert
+                // covers a startup screen instead of the viewfinder.  Real launches still ask
+                // from the settings page (see `NotificationService.requestAuthorization`).
+                _ = await NotificationService.requestAuthorization()
+                await started.runSimulatedSighting(rawPlate: plate,
+                                             notifyAfter: ScanViewModel.simulatedHitDelaySeconds)
+            }
         } catch {
             // A broken database must not look like a camera bug; say which one it is.
             startupError = "無法開啟本機資料庫：\(error.localizedDescription)"
