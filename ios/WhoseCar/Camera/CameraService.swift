@@ -37,7 +37,7 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// Field evidence for the question "did the frame reach Vision upright?".  This is the
     /// number that was missing when the shipped build read nothing on a real iPhone while every
     /// simulator test passed: the preview layer rotates by itself, so the screen looked right.
-    let log = Logger(subsystem: "com.kingwap99.whosecar", category: "camera")
+    let cameraLog = Logger(subsystem: "com.kingwap99.whosecar", category: "camera")
     private var yieldedFrames = 0
 
     /// Frame rate cap for the scan loop: 15 fps, matching spec §6.1's 6–8 fps budget with
@@ -156,7 +156,7 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         continuation.yield(FrameRef(buffer: upright))
         yieldedFrames += 1
         if yieldedFrames == 1 || yieldedFrames % 60 == 0 {
-            log("frame #\(self.yieldedFrames, privacy: .public) \(CVPixelBufferGetWidth(buffer), privacy: .public)x\(CVPixelBufferGetHeight(buffer), privacy: .public) exif=\(orientation.rawValue, privacy: .public) handed=\(CVPixelBufferGetWidth(upright), privacy: .public)x\(CVPixelBufferGetHeight(upright), privacy: .public) rotated=\(orientation != .up, privacy: .public)")
+            cameraLog.log("frame #\(self.yieldedFrames, privacy: .public) \(CVPixelBufferGetWidth(buffer), privacy: .public)x\(CVPixelBufferGetHeight(buffer), privacy: .public) exif=\(orientation.rawValue, privacy: .public) handed=\(CVPixelBufferGetWidth(upright), privacy: .public)x\(CVPixelBufferGetHeight(upright), privacy: .public) rotated=\(orientation != .up, privacy: .public)")
         }
     }
 

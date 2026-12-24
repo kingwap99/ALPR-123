@@ -351,7 +351,7 @@ final class ScanViewModel {
         if scanFrames % 15 == 0 {
             let accepted = boxes.filter(\.accepted).count
             let labels = boxes.compactMap { $0.accepted ? $0.label : nil }.prefix(3).joined(separator: ",")
-            scanLog("scan #\(self.scanFrames, privacy: .public) size=\(Int(self.frameSize.width), privacy: .public)x\(Int(self.frameSize.height), privacy: .public) lines=\(candidates.count, privacy: .public) accepted=\(accepted, privacy: .public) plate=\(labels.isEmpty ? "-" : labels, privacy: .public)")
+            scanLog.log("scan #\(self.scanFrames, privacy: .public) size=\(Int(self.frameSize.width), privacy: .public)x\(Int(self.frameSize.height), privacy: .public) lines=\(candidates.count, privacy: .public) accepted=\(accepted, privacy: .public) plate=\(labels.isEmpty ? "-" : labels, privacy: .public)")
         }
     }
 
