@@ -61,7 +61,25 @@ public struct ScanTuning: Equatable, Sendable {
     /// exactly the "對不上焦" message that never goes away.
     public var minSharpness: Double = 0.15
     /// Fused confidence needed to auto-store a record (spec §9).
-    public var minAutoLockConfidence: Double = 0.65
+    ///
+    /// Was 0.65, which on the user's own handheld recordings meant "never": on the Vision path
+    /// the OCR weight is 0 (its confidence is not calibrated), so the score collapses to
+    /// `(0.75·grammar + 0.25·agreement) × (1 − blurPenaltyScale·(1 − sharpness))`.  With the old
+    /// 0.5 scale and a 0.65 floor a perfect, unanimously agreed plate still needed
+    /// **sharpness ≥ 0.30**.  Measured on `IMG_8336.MOV` (2026-12-24, iPhone 13 Pro, handheld):
+    /// the plate `BLB-1112` was read correctly 50 times, at plate-text sharpness p50 0.23 — so
+    /// every one of those frames was refused and the app looked deaf.  0.60 with a 0.35 scale
+    /// puts the requirement at sharpness ≈0.0 for a legal unanimous read, which is where the
+    /// data actually separates correct reads (≥0.06) from unreadable ones (`IMG_8337.MOV`:
+    /// grammar accepted 0 of 71 frames).  Grammar still bites: a 0.5-grammar read at sharpness
+    /// 0.23 fuses to 0.46 and is refused.
+    public var minAutoLockConfidence: Double = 0.60
+
+    /// How hard blur cuts the score: `fused *= 1 - blurPenaltyScale·(1 - sharpness)`.
+    /// 0.5 → 0.35 for the reason above; the floor in `minSharpness` (measured on the text box
+    /// now, not the inflated plate rect) is what refuses blurry frames outright, so this term is
+    /// meant to *rank* clarity, not to double-punish it.
+    public var blurPenaltyScale: Double = 0.35
 
     /// OCR weight is only worth paying if the engine's confidence means something.
     public var ocrWeight: Double = 0.35
@@ -126,7 +144,9 @@ public enum ConfidenceFuser {
 
         var fused = w.det * det + w.ocr * ocr + w.gram * (0.75 * gram + 0.25 * agreement)
         // Blurry or too-small plates lose proportionally; sharpness 0.5 costs 25%.
-        let blurPenalty = max(0, (1 - best.sharpness)) * 0.5
+        // (That sentence was written when the scale was 0.5; it is now `blurPenaltyScale`, and at
+        // 0.35 a sharpness of 0.5 costs 17.5%.)
+        let blurPenalty = max(0, (1 - best.sharpness)) * tuning.blurPenaltyScale
         let sizePenalty = best.boxWidthPx < tuning.comfortablePlateWidthPx
             ? 0.25 * (1 - Double(best.boxWidthPx) / Double(tuning.comfortablePlateWidthPx))
             : 0

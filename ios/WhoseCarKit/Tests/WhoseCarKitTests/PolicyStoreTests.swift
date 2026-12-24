@@ -92,6 +92,84 @@ struct LockTests {
         #expect(machine.phase == .reading(accepted: 1, needed: 2))
     }
 
+    /// The failure this exists for: replaying `IMG_8335.MOV` (2026-12-24, iPhone 13 Pro) locked
+    /// **two** records, `MQB-9003` and `HQB-9003`, because one frame's `M` came back as `H`.
+    @Test("一票誤讀不自開一筆：冷卻期內的近似車號沿用同一票桶")
+    func nearDuplicateIsSuppressedNotStored() {
+        var machine = LockStateMachine()
+        #expect(machine.observe(observation("MQB9003"), at: 0) == nil)
+        let locked = machine.observe(observation("MQB9003"), at: 0.2)
+        guard case .locked(let plate, _, _, _)? = locked else {
+            Issue.record("expected a lock, got \(String(describing: locked))"); return
+        }
+        #expect(plate == "MQB-9003")
+        // One frame later the same car reads back as HQB-9003: it must report the stored plate.
+        let again = machine.observe(observation("HQB9003"), at: 0.4)
+        guard case .suppressed(let suppressed, _)? = again else {
+            Issue.record("expected the near-miss to be suppressed, got \(String(describing: again))"); return
+        }
+        #expect(suppressed == "MQB-9003", "顯示已入庫的車號，不是這幀的誤讀")
+    }
+
+    /// 單連結聚類會鏈式漂移，這是實測出來的：`MQB-9003` 入庫後，有一幀讀成 `HAB-9003`（距 2，
+    /// 自己開桶），下一幀 `HQB-9003`（距 HAB 只有 1）進那桶就湊滿兩票。沒有「落鎖前再比一次」
+    /// 的話，同一台車會入庫第二次。
+    @Test("聚類鏈式漂移擋得住：距 2 誤讀開的新桶仍會被已入庫車號攔下")
+    func chainedNearMissCannotStoreTwice() {
+        var machine = LockStateMachine()
+        _ = machine.observe(observation("MQB9003"), at: 0)
+        let first = machine.observe(observation("MQB9003"), at: 0.1)
+        guard case .locked(let plate, _, _, _)? = first else {
+            Issue.record("expected the first lock, got \(String(describing: first))"); return
+        }
+        #expect(plate == "MQB-9003")
+        _ = machine.observe(observation("HAB9003"), at: 0.2)   // 距 2 → 目前只能自己開桶
+        let chained = machine.observe(observation("HQB9003"), at: 0.3)
+        guard case .suppressed(let suppressed, _)? = chained else {
+            Issue.record("the chained bucket must not store a second record, got \(String(describing: chained))")
+            return
+        }
+        #expect(suppressed == "MQB-9003", "回報已入庫的那個車號，不是鏈出來的變體")
+    }
+
+    @Test("近似票由多數決收：少數幀的誤讀不決定車號")
+    func majoritySpellingWins() {
+        var p = LockPolicy(); p.votesNeeded = 3
+        var machine = LockStateMachine(policy: p)
+        _ = machine.observe(observation("MQB9003"), at: 0)
+        _ = machine.observe(observation("HQB9003"), at: 0.1)
+        let event = machine.observe(observation("MQB9003"), at: 0.2)
+        guard case .locked(let plate, _, _, _)? = event else {
+            Issue.record("expected a lock, got \(String(describing: event))"); return
+        }
+        #expect(plate == "MQB-9003", "2 票 MQB 對 1 票 HQB，入庫的應該是多數")
+    }
+
+    @Test("差兩個字就是另一台車，不進同一票桶")
+    func distanceTwoKeepsItsOwnBucket() {
+        var machine = LockStateMachine()
+        _ = machine.observe(observation("MQB9003"), at: 0)
+        _ = machine.observe(observation("MQB9003"), at: 0.2)      // locks MQB-9003
+        // MQC-9004 is two characters away (`B`→`C` *and* `3`→`4`), so it starts clean: its first
+        // vote must not be swallowed by the MQB-9003 cooldown.  (`MQC-9003` would merge: that is
+        // distance 1, and the first attempt at this test got it wrong.)
+        #expect(machine.observe(observation("MQC9004"), at: 0.4) == nil)
+        #expect(machine.phase == .reading(accepted: 1, needed: 2))
+        let event = machine.observe(observation("MQC9004"), at: 0.5)
+        guard case .locked(let plate, _, _, _)? = event else {
+            Issue.record("expected a second lock, got \(String(describing: event))"); return
+        }
+        #expect(plate == "MQC-9004")
+    }
+
+    @Test("字數不同的車牌不比較距離（機車牌不該併入汽車牌）")
+    func hammingNeedsEqualLength() {
+        #expect(PlateDistance.hamming("MQB-9003", "HQB-9003") == 1)
+        #expect(PlateDistance.hamming("MQB-9003", "MQC-9004") == 2)
+        #expect(PlateDistance.hamming("A12-3456", "MQB-9003") == 7)
+        #expect(PlateDistance.hamming("A12-3456", "AB-1234") == nil)
+    }
+
     @Test("太暗／太小先要求重新對準，不進投票")
     func gatesBeforeVotes() {
         var machine = LockStateMachine()

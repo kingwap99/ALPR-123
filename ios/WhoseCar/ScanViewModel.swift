@@ -351,6 +351,12 @@ final class ScanViewModel {
             let candidate: EngineCandidate
             let reading: PlateReading
             let plateBox: CGRect
+            /// Vision's own text box — what focus is judged on.  The calibrated `plateBox` is 2.4x
+            /// taller (the height ratio undoes Vision's tight line) and at close range that extra
+            /// area is bumper and background: on `IMG_8336.MOV` the same frames measured p50 0.104
+            /// through the calibrated rectangle and 0.228 on the text, and only the latter is a
+            /// statement about whether the *characters* are legible.
+            let textRegion: CGRect
             let verdict: PlateBoxFilter.Verdict
         }
         var pending: [Pending] = []
@@ -358,7 +364,8 @@ final class ScanViewModel {
             let reading = PlateReader.evaluate(raw: candidate.text)
             let verdict = boxFilter.verdict(width: candidate.widthPx, height: candidate.heightPx)
             pending.append(Pending(candidate: candidate, reading: reading,
-                                   plateBox: candidate.plateRect(using: calibration), verdict: verdict))
+                                   plateBox: candidate.plateRect(using: calibration),
+                                   textRegion: candidate.box, verdict: verdict))
         }
         // Focus is judged on the plate, because that is the only place it has to be right
         // (spec §4.2) — and only that rectangle is converted out of the frame.  Boxes whose text
@@ -370,7 +377,7 @@ final class ScanViewModel {
         var measured: [Int: Double] = [:]
         for index in order.prefix(Self.sharpnessBudgetPerFrame) {
             let focusStarted = uptime
-            measured[index] = Self.measureSharpness(buffer: buffer, plateBox: pending[index].plateBox)
+            measured[index] = Self.measureSharpness(buffer: buffer, textRegion: pending[index].textRegion)
             focusMs += (uptime - focusStarted) * 1_000
         }
         stageTimings.append(StageTiming(detectMs: detectMs, focusMs: focusMs,
@@ -470,8 +477,10 @@ final class ScanViewModel {
     /// Returns `nil` when the rectangle is too small or the format cannot be walked, which the
     /// caller treats as "no focus reading" rather than "out of focus": a missing measurement
     /// must not be reported to the user as 對不上焦.
-    static func measureSharpness(buffer: CVPixelBuffer, plateBox: CGRect) -> Double? {
-        guard let crop = PixelBufferFactory.grayscale(buffer, croppedTo: plateBox) else { return nil }
+    /// `textRegion` is the engine's text box, not the calibrated plate rectangle — see
+    /// `Pending.textRegion` for the measurement that decided it.
+    static func measureSharpness(buffer: CVPixelBuffer, textRegion: CGRect) -> Double? {
+        guard let crop = PixelBufferFactory.grayscale(buffer, croppedTo: textRegion) else { return nil }
         return SharpnessEstimator.normalized(crop.gray, width: crop.width, height: crop.height)
     }
 
@@ -524,8 +533,7 @@ final class ScanViewModel {
             // the loop: the shutter frame is the sensor's full size (4032x3024 on an iPhone 17),
             // so a whole-frame conversion would be ~35x the 720p cost — on the press that is
             // supposed to feel instant.
-            let shutterSharpness = Self.measureSharpness(buffer: buffer,
-                                                         plateBox: candidate.plateRect(using: calibration))
+            let shutterSharpness = Self.measureSharpness(buffer: buffer, textRegion: candidate.box)
                 ?? lastSharpness
             let evidence = FrameEvidence(timestamp: now, detectorScore: candidate.detectorScore,
                                          ocrMeanProb: candidate.ocrMeanProb, sharpness: shutterSharpness,

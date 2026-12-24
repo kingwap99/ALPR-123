@@ -110,11 +110,51 @@
 |---|---|---|
 | TW Plate Sans 字型授權未確認 | §12.3 第 5 點：`TWPlateSans-Bold.ttf` 已列在 `UIAppFonts`，上游沒有可散佈的書面授權；README 也提醒非官方字型 | 本版直接阻擋。系統字型 fallback 不等於把已 bundle 的字型移除，授權結案前不能把這版送上 App Store |
 | YOLOv9-t／CCT-XS 權重授權未確認 | §12.3：兩個權重的再散佈／商用條款仍未確認；ONNX 路徑目前回報 runtime unavailable | **P1 才擋**。若本次 Archive 不打包這些權重，需在 package 清單確認；不能把現行 P0 Vision 路徑當成授權已解決 |
-| 真機基線未完成 | §10.2 的對焦、噪訊、引擎延遲、解析度框校準、冷啟動與 10 分鐘發熱都沒有真機數據；模擬器沒有相機 | 尚未完成，不能宣示真機 KPI 或第一線可用；見 `docs/DEVICE_TEST_PLAN.zh-TW.md` |
+| 真機基線未完成 | §10.2 的**對焦與噪訊**已有真機數據（2026-12-24，使用者三段手持錄影，見 `DEVICE_TEST_PLAN` §3 實測結果；據此改了 `minSharpness` 量測區域、框型帶寬、信心度門檻與近似車號去重）。**引擎延遲、解析度框校準、冷啟動、10 分鐘發熱仍無真機數據**；模擬器沒有相機 | 部分完成。可以宣示「在真實手持影片上讀到並入庫 `MQB-9003`／`BLB-1112`」，仍不能宣示完整真機 KPI |
 | App Store 截圖未準備 | README 的 honest limits 明確記載截圖尚不存在，App icon 也尚未經設計審查 | 尚未準備上架素材，需在送審前補齊 |
 | 隱私政策網址未準備 | 本文件沒有可填入的隱私政策 URL，且實際網路資料流仍待核對 | 尚未準備，需在 Connect 填寫並驗證網址可訪問 |
 
 ## 7. 送審前檢查
+
+驗證順序：先確認 build 在 App Store Connect 變成 `VALID`，再決定是否送審。查 build：
+
+```bash
+tools/venv/bin/python tools/asc_api.py builds --app 6851511268
+# 或直接看 processingState：
+uv run --with cryptography python tools/asc_api.py builds --app 6851511268
+```
+
+## 8. TestFlight build 上傳 runbook（2026-12-24 已跑通三次）
+
+```bash
+# 1. 版號在 ios/project.yml：MARKETING_VERSION / CURRENT_PROJECT_VERSION
+cd ios && xcodegen generate
+# 2. archive（簽章參數必須一路帶到 export，否則會退回問密碼）
+xcodebuild archive -project WhoseCar.xcodeproj -scheme WhoseCar \
+  -destination 'generic/platform=iOS' -derivedDataPath .build/ddapp \
+  -archivePath /tmp/WhoseCarSigned4.xcarchive -allowProvisioningUpdates \
+  -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_7GLNK98WQK.p8" \
+  -authenticationKeyID 7GLNK98WQK \
+  -authenticationKeyIssuerID 396f3843-71e1-4384-ae5f-fe4241336fcc
+# 3. export＋上傳（ExportOptions.appstore.plist 的 destination=upload 會直接推給 ASC）
+xcodebuild -exportArchive -archivePath /tmp/WhoseCarSigned4.xcarchive \
+  -exportPath /tmp/whosecar_export4 -exportOptionsPlist ExportOptions.appstore.plist \
+  -allowProvisioningUpdates <同上三個 authentication 參數>
+```
+
+三個會吃掉半天的地雷，都實際踩過：
+
+1. **JWT 的簽章要是 raw R／S，不是 DER**。`.p8` 直接簽出來的 `ECDSA` 簽章是 DER 編碼，
+   App Store Connect 會回 401 `Invalid JWT`；`tools/asc_api.py` 裡的 `_der_to_raw()` 就是為了這件事。
+2. **`TARGETED_DEVICE_FAMILY` 會被 XcodeGen 蓋回 `1,2`**。放在專案層不夠，必須落在 target 的
+   settings 裡（`ios/project.yml` 已留註解）；否則上傳上去的是一個同時聲稱支援 iPad 的 build，
+   與規格 D-3（手持掃描、iPhone only）不一致。
+3. **`devicectl device copy to` 會把資料夾攤平**。推測試影片進 App container 時，
+   `probe/input.mov` 變成 container 裡的 `input.mov`；找不到檔案不等於沒推上去，
+   `ProbeConfig` 因此同時接受兩種路徑。
+
+送審前還要做（尚未完成，不要宣稱已就緒）：`TWPlateSans-Bold.ttf` 授權確認、商店截圖、
+隱私政策 URL、App Privacy 問答（§4 尚未送出）、TestFlight 測試描述與聯絡 email。
 
 - [ ] 取得 TW Plate Sans 的書面再散佈／商用授權，或完成可驗證的字型替換。
 - [ ] 核對 Archive 的模型、字型與資源清單；確認 P1 權重不會因 P0 Vision 而被誤標為已解決。

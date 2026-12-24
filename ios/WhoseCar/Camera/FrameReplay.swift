@@ -2,7 +2,7 @@
 //
 // 存在理由：真機上「完全無法偵測到車牌」這類缺陷，光靠模擬器與 Mac 側的 `shot-ocr` 都只能
 // *推測*，因為出問題的是裝置上那一條 AVCaptureSession → Vision 的路徑。把使用者自己錄的
-// 影片推进 container 重播，就能在真機上用**已知輸入**驗收：同一支 App、同一個 Vision 引擎、
+// 影片推進 container 重播，就能在真機上用**已知輸入**驗收：同一支 App、同一個 Vision 引擎、
 // 同一套閘門與投票，差別只有輸入從相機換成檔案。
 //
 // 方向處理刻意跟 `CameraService` 一致：AVAssetReader 交出來的是**SENSOR 方向**的緩衝
@@ -34,7 +34,7 @@ final class FrameReplay: @unchecked Sendable {
     private let interval: Double
     private var task: Task<Void, Never>?
     /// Container 內的證據檔。自己寫、不繞閉包：重播的條件（尺寸、容器有沒有帶旋轉）只有
-    /// 解码当场才知道，事後從 scan 列反推就又變成猜測了。
+    /// 解碼當場才知道，事後從 scan 列反推就又變成猜測了。
     var diagnostics: DiagnosticSink?
     /// 相機那一條路是 1280x720（`CameraService.configure`），重播必須用同一個尺寸，
     /// 否則框寬閘門（`minPlateWidthPx` 是在 720p 下標定的）就不是同一件事了。
@@ -107,7 +107,7 @@ final class FrameReplay: @unchecked Sendable {
             throw ReplayError.noVideoTrack(reader.error?.localizedDescription ?? "startReading 失敗")
         }
         // Bisect marker: 「重播沒動靜」可以是「取不到第一幀」，也可以是「取到但下游卡住」，
-        // 這兩种的修法完全不同，所以要把分界寫進檔裡。
+        // 這兩種的修法完全不同，所以要把分界寫進檔裡。
         diagnostics?.write(["kind": "replay_reader_started"])
         var index = 0
         while !Task.isCancelled, let sample = output.copyNextSampleBuffer() {

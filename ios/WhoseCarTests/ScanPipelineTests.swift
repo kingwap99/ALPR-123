@@ -171,10 +171,13 @@ struct ScanPipelineTests {
             return samples[samples.count / 2]
         }
 
-        _ = ScanViewModel.measureSharpness(buffer: buffer, plateBox: plate)   // warm
-        let cropped = median { _ = ScanViewModel.measureSharpness(buffer: buffer, plateBox: plate) }
+        // The hot path measures focus on Vision's text box (see `Pending.textRegion`), which is
+        // smaller than the calibrated `plate` rect, so the ratio below can only get better.
+        _ = ScanViewModel.measureSharpness(buffer: buffer, textRegion: line.box)   // warm
+        let cropped = median { _ = ScanViewModel.measureSharpness(buffer: buffer, textRegion: line.box) }
         let whole = median { _ = PixelBufferFactory.grayscale(buffer) }
-        print("FOCUS-COST plate=\(cropped) ms frame=\(whole) ms ratio=\(whole / max(cropped, 0.001))")
+        print("FOCUS-COST text=\(line.box.integral) calibrated=\(plate.integral) "
+            + "plate=\(cropped) ms frame=\(whole) ms ratio=\(whole / max(cropped, 0.001))")
         // Measured here (iPhone 17 simulator, Debug build): plate crop 13 ms vs whole frame
         // 90 ms — ~7x, and the same shift took `frameBudget` from 115 ms to 28 ms per frame.
         // Absolute numbers move with build config and machine, so the assertion is on the ratio:

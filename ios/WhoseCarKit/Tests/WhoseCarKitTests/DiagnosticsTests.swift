@@ -2,7 +2,7 @@
 //
 // 這兩件事在手機上很難直接觀察（要嘛接 USB、要嘛請使用者轉述），所以把規則全部做成純函式
 // 在這裡釘死：真機上只要「沒有按到開關」或「路徑拼錯」，這裡就會紅，而不是在現場又變成
-// 「我們看不到任何东西」。
+// 「我們看不到任何東西」。
 import Foundation
 import Testing
 @testable import WhoseCarKit
@@ -69,7 +69,7 @@ struct ProbeConfigTests {
                                        supportRoot: empty) == nil)
     }
 
-    /// `devicectl device copy to` 會把整個資料攤平：實測把 `probe/` 推进
+    /// `devicectl device copy to` 會把整個資料夾攤平：實測把 `probe/` 推進
     /// `Application Support/WhoseCar` 後，影片落在 `WhoseCar/input.mov`。
     /// 只認巢狀路徑的話，會出現「檔案明明在手機上、App 卻說找不到」。
     @Test("預設路徑也接受被 devicectl 攤平後的落點")
@@ -83,7 +83,7 @@ struct ProbeConfigTests {
         let config = try #require(ProbeConfig.configured(arguments: ["-WhoseCarProbe"],
                                                          environment: [:], supportRoot: root))
         #expect(config.replayURL == root.appendingPathComponent("input.mov"))
-        // 證據檔仍然固定在支援目錄下的 diagnostics/，不跟著摊平跑。
+        // 證據檔仍然固定在支援目錄下的 diagnostics/，不跟著攤平跑。
         #expect(config.diagnosticURL.path.hasSuffix("diagnostics/run.jsonl"))
     }
 
@@ -174,7 +174,7 @@ struct DiagnosticSinkTests {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    @Test("重新啟動把上一份归档，不會把兩場混在同一個檔案")
+    @Test("重新啟動把上一份歸檔，不會把兩場混在同一個檔案")
     func freshRunStartsClean() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("whoscar-sink-\(UUID().uuidString)", isDirectory: true)
@@ -183,7 +183,7 @@ struct DiagnosticSinkTests {
         #expect(first.write(["kind": "run1"]))
         first.close()
         let second = try DiagnosticSink(url: url)
-        #expect(try lines(url).isEmpty, "新的一场必須從空的開始")
+        #expect(try lines(url).isEmpty, "新的一場必須從空的開始")
         #expect(second.write(["kind": "run2"]))
         second.close()
         #expect(try lines(url).first?["kind"] as? String == "run2")

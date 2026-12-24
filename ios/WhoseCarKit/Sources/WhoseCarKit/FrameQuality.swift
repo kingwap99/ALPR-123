@@ -126,10 +126,20 @@ public struct PlateBoxFilter: Equatable, Sendable {
     /// Beyond this the read is fine but the plate fills the frame; perspective distortion
     /// and clipping start to bite, so it stops being a reason to *reject*.
     public var maxWidthPx: Int = 4_096
-    /// Tolerance on aspect.  ±25% is a measured bound, not a guess: mapping every fixture
-    /// box through the calibration puts the calibrated aspect between 0.83 and 1.16 of the
-    /// target, so ±25% is the tightest quarter-band that still accepts all of them.
-    public var aspectTolerance: Double = 0.25
+    /// Tolerance on aspect, as a fraction of `targetAspect`.
+    ///
+    /// ±25% was a measured bound *for small distant plates*: mapping every fixture box through
+    /// the calibration puts the calibrated aspect between 0.83 and 1.16 of the target.  It falls
+    /// apart up close — `IMG_8336.MOV` (2026-12-24, iPhone 13 Pro, plate 374–782 px wide) came
+    /// back at **0.56–0.67 of target on 87 boxes, every one of them the real plate `BLB-1112`**.
+    /// The cause is the calibration, not the plate: `.visionFast` divides box height by 0.42 to
+    /// undo Vision's tight text line, a ratio measured on distant plates.  At close range the text
+    /// box already spans the plate's height, so the correction inflates it 2.4x and squashes the
+    /// aspect.  ±55% accepts 0.45…1.55 of target: that admits the real close-up reads while still
+    /// refusing the measured noise (`17` boxes at 0.23–0.40 of target).
+    /// Follow-up owed: a size-dependent height ratio is the honest fix; two regimes is all the
+    /// footage supports so far.
+    public var aspectTolerance: Double = 0.55
     /// How the engine's box maps to the plate.
     public var calibration: BoxCalibration = .detector
 
