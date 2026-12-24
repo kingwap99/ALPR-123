@@ -39,6 +39,10 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// simulator test passed: the preview layer rotates by itself, so the screen looked right.
     let cameraLog = Logger(subsystem: "com.kingwap99.whosecar", category: "camera")
     private var yieldedFrames = 0
+    /// Same evidence as `cameraLog`, but inside the app container so it can be pulled with
+    /// `devicectl device copy from` on a wirelessly-paired iPhone (no USB, no root tunnel).
+    /// Set by `ScanViewModel`; `nil` in normal use, which costs nothing.
+    var diagnostics: DiagnosticSink?
 
     /// Frame rate cap for the scan loop: 15 fps, matching spec §6.1's 6–8 fps budget with
     /// headroom for the shutter path.
@@ -117,10 +121,15 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func start() throws {
         guard !session.inputs.isEmpty else { throw CameraError.cameraUnavailable }
         if !session.isRunning { session.startRunning() }
+        diagnostics?.write(["kind": "camera", "event": "start",
+                            "preset": session.sessionPreset.rawValue,
+                            "inputs": session.inputs.count,
+                            "fps": preferredFPS])
     }
 
     func stop() {
         if session.isRunning { session.stopRunning() }
+        diagnostics?.write(["kind": "camera", "event": "stop", "yielded": yieldedFrames])
         continuation.finish()
     }
 
@@ -151,10 +160,21 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         // with the back camera otherwise owes Vision a 90° clockwise turn (see FrameOrientation).
         let attachment = CMGetAttachment(sampleBuffer, key: kCGImagePropertyOrientation,
                                          attachmentModeOut: nil)
-        let orientation = FrameOrientation(attribute: attachment as Any)
+        // One rule for camera and replay (`FrameOrientation.uprightTurn`): the attachment says how
+        // it was captured, the geometry says whether there is anything left to turn.
+        let orientation = FrameOrientation.uprightTurn(
+            attribute: attachment,
+            width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let upright = FrameNormalizer.rotate(buffer, by: orientation) ?? buffer
         continuation.yield(FrameRef(buffer: upright))
         yieldedFrames += 1
+        // Every frame while a diagnostic session is open: the point of the file is to answer
+        // "what exactly did Vision get", and sampling would drop the one frame that mattered.
+        diagnostics?.write(["kind": "camera", "seq": yieldedFrames,
+                            "raw": "\(CVPixelBufferGetWidth(buffer))x\(CVPixelBufferGetHeight(buffer))",
+                            "exif": orientation.rawValue,
+                            "handed": "\(CVPixelBufferGetWidth(upright))x\(CVPixelBufferGetHeight(upright))",
+                            "rotated": orientation != .up])
         if yieldedFrames == 1 || yieldedFrames % 60 == 0 {
             cameraLog.log("frame #\(self.yieldedFrames, privacy: .public) \(CVPixelBufferGetWidth(buffer), privacy: .public)x\(CVPixelBufferGetHeight(buffer), privacy: .public) exif=\(orientation.rawValue, privacy: .public) handed=\(CVPixelBufferGetWidth(upright), privacy: .public)x\(CVPixelBufferGetHeight(upright), privacy: .public) rotated=\(orientation != .up, privacy: .public)")
         }

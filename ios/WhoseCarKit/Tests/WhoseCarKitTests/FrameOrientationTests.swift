@@ -147,4 +147,46 @@ struct FrameOrientationTests {
         #expect(dimensions(decoded) == (1280, 720))
     }
 }
+
+/// `uprightTurn` 是相機路徑與重播路徑共用的唯一判斷點，所以它的規則必須釘死在這裡：
+/// 方向標記講「怎麼拍的」，幾何講「現在還需不需要轉」，兩者打架時以幾何為準。
+/// 搞錯的後果不是讀不到，而是讀到另一張合法的車牌（見檔案開頭的 CCW 實測）。
+@Suite("該不該轉：方向標記與實際幾何")
+struct UprightTurnTests {
+    @Test("橫向緩衝、沒有標記 → 順時針（直立後相機的預設）")
+    func sidewaysWithoutTag() {
+        #expect(FrameOrientation.uprightTurn(attribute: nil, width: 1280, height: 720) == .right)
+    }
+
+    @Test("已經是直立的緩衝 → 不動，再轉就變橫向")
+    func portraitIsAlreadyUpright() {
+        #expect(FrameOrientation.uprightTurn(attribute: nil, width: 720, height: 1280) == .up)
+        // 容器自己已經轉過的影片會以直立尺寸進來；這時候標記還寫 6，也不能再轉。
+        #expect(FrameOrientation.uprightTurn(attribute: NSNumber(value: 6),
+                                            width: 720, height: 1280) == .up)
+    }
+
+    @Test("標記明確說「已經是正的」→ 相信它，哪怕緩衝是橫向")
+    func explicitUpIsTrusted() {
+        #expect(FrameOrientation.uprightTurn(attribute: NSNumber(value: 1),
+                                            width: 1280, height: 720) == .up)
+    }
+
+    @Test("標記的 6/8/3 各自對應；認不得的值退回順時針")
+    func mappedAndUnmapped() {
+        #expect(FrameOrientation.uprightTurn(attribute: NSNumber(value: 6),
+                                            width: 1280, height: 720) == .right)
+        #expect(FrameOrientation.uprightTurn(attribute: NSNumber(value: 8),
+                                            width: 1280, height: 720) == .left)
+        #expect(FrameOrientation.uprightTurn(attribute: NSNumber(value: 3),
+                                            width: 1280, height: 720) == .down)
+        #expect(FrameOrientation.uprightTurn(attribute: "not a number",
+                                            width: 1280, height: 720) == .right)
+    }
+
+    @Test("正方形緩衝不轉：無從判斷方向時寧可不動")
+    func squareStays() {
+        #expect(FrameOrientation.uprightTurn(attribute: nil, width: 512, height: 512) == .up)
+    }
+}
 #endif

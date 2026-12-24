@@ -1,7 +1,7 @@
 // 相機緩衝的方向正規化。§6.1 的 OCR、框幾何、對焦閘門全部假設「影像素正」，可是直立握持
 // iPhone 時 AVCaptureVideoDataOutput 交出來的是橫向緩衝（1280x720），真正正的畫面要順時針
 // 轉 90°。取景層（AVCaptureVideoPreviewLayer）自己會轉，所以使用者看到正的畫面、卻永遠
-// 辨識不到車牌——这就是第一条在真机上被抓到的 P0 缺陷。
+// 辨識不到車牌——這是第一條在真機上被抓到的 P0 缺陷。
 //
 // Measured on the user's own recordings (2026-12-24, iPhone 13 Pro, portrait-held):
 //   raw sideways frame   -> Vision reads garbage (`41IF:I`), grammar accepts nothing
@@ -35,6 +35,23 @@ public enum FrameOrientation: Int32, Sendable, CaseIterable {
     public init(attribute value: Any?, fallback: FrameOrientation = .right) {
         let number = (value as? NSNumber)?.int32Value ?? (value as? Int32) ?? (value as? Int).map(Int32.init)
         self = number.flatMap(FrameOrientation.init(rawValue:)) ?? fallback
+    }
+
+    /// The turn this buffer actually needs, given how it was captured **and** how it arrived.
+    ///
+    /// Two sources can disagree, and the disagreement is not hypothetical: a camera buffer from a
+    /// portrait-locked app arrives sideways (`1280x720`, tag absent → `.right`), while the same
+    /// footage read back out of a `.mov` by `AVAssetReader` may already have had the container's
+    /// rotation applied and arrives as `720x1280`.  Turning that one again is how a self-test
+    /// ends up feeding Vision something 90° off and then blaming the OCR.
+    ///
+    /// So the geometry wins: a buffer that is already taller than wide has nowhere left to turn.
+    /// An explicit tag is still trusted over the portrait-camera fallback, which is what keeps
+    /// the shutter path (`PixelBufferFactory.decode`) honest for files saved sideways.
+    public static func uprightTurn(attribute: Any?, width: Int, height: Int) -> FrameOrientation {
+        guard width > height else { return .up }
+        guard let attribute else { return .right }
+        return FrameOrientation(attribute: attribute)
     }
 }
 

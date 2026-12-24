@@ -40,6 +40,13 @@ final class ScanViewModel {
     /// reached TestFlight.
     private let scanLog = Logger(subsystem: "com.kingwap99.whosecar", category: "scan")
     private var scanFrames = 0
+    /// 離線重播（真機自證）。一般啟動是 `nil`，那時候全部照舊走相機。
+    /// `xcrun devicectl device process launch -- -WhoseCarReplay <path>` 才會起來。
+    private let probe: ProbeConfig?
+    /// Container 內的逐幀證據。`ProbeConfig` 生效、或 `-WhoseCarDiagnosticLog`／`WHOCAR_DIAG=1`
+    /// 時才開；開了以後每一幀都寫，取樣會漏掉最關鍵的那一幀。
+    private let diagnostics: DiagnosticSink?
+    private var replay: FrameReplay?
     /// Engine counters for the current engine, for the debug UI and the tests.
     var engineHealthSnapshot: (frames: Int, emptyStreak: Int, slowestMs: Double, lastError: String?) {
         engine.health.snapshot
@@ -104,15 +111,54 @@ final class ScanViewModel {
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
     init(store: PlateStore, settings: AppSettings = AppSettings(),
-         storageRoot: URL = ScanViewModel.defaultStorageRoot) {
+         storageRoot: URL = ScanViewModel.defaultStorageRoot,
+         arguments: [String] = CommandLine.arguments,
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.store = store
         self.settings = settings
         self.storageRoot = storageRoot
+        let support = storageRoot.appendingPathComponent("WhoseCar", isDirectory: true)
+        self.probe = ProbeConfig.configured(arguments: arguments, environment: environment,
+                                            supportRoot: support)
+        // `diagnostics` and `probe` must agree on one path, or the stimulus and its answer land
+        // in different folders and a field pull returns half a story.
+        let diagnosticURL = probe?.diagnosticURL
+            ?? support.appendingPathComponent("probe/diagnostics/live.jsonl")
+        let wantsLog = probe != nil || ProbeConfig.requested(arguments: arguments,
+                                                             environment: environment)
+        if wantsLog, let sink = try? DiagnosticSink(url: diagnosticURL) {
+            self.diagnostics = sink
+        } else {
+            self.diagnostics = nil
+        }
         let started = VisionPlateEngine(level: settings.fastScan ? .fast : .accurate)
         self.engine = started
         self.engineName = started.name
         self.boxFilter = Self.boxFilter(for: started)
         self.lockMachine = LockStateMachine(policy: settings.lockPolicy)
+        camera.diagnostics = diagnostics
+        open()
+    }
+
+    /// First record of the run: which switch was used, which build, which engine.  Everything
+    /// else in the file is meaningless without this line.
+    private func open() {
+        guard let diagnostics else { return }
+        var fields: [String: Any] = [
+            "kind": "boot",
+            "engine": engineName,
+            "level": settings.fastScan ? "fast" : "accurate",
+            "autoLock": settings.autoLockEnabled,
+            "scanFPS": settings.scanFPS,
+            "os": ProcessInfo.processInfo.operatingSystemVersionString,
+            "probe": probe == nil ? "off" : (probe?.source.rawValue ?? "?"),
+        ]
+        if let probe {
+            fields["replay"] = probe.replayURL.lastPathComponent
+            fields["replayFPS"] = probe.fps
+            fields["rounds"] = probe.rounds
+        }
+        diagnostics.write(fields)
     }
 
     /// Geometry gates in plate terms, seeded from whatever the engine actually reports.
@@ -127,24 +173,61 @@ final class ScanViewModel {
     func start() async {
         do {
             if settings.saveLocation { location.start() }
-            camera.preferredFPS = settings.scanFPS
-            try camera.start()
+            if let probe {
+                // Replay replaces the camera as the *scanned* source, but the session still
+                // runs (at 5 fps) so the live `camera` records keep proving what the real
+                // sensor emits while the deterministic film answers what Vision does with it.
+                // The camera is a supporting witness here, not a precondition: if it fails to
+                // start (permission, another app holding it), the film still has to run, or a
+                // self-test would die for the very reason it is being asked about.
+                do {
+                    camera.preferredFPS = 5
+                    try camera.start()
+                } catch {
+                    diagnostics?.write(["kind": "camera_start_failed",
+                                        "detail": error.localizedDescription])
+                }
+                let feed = FrameReplay(url: probe.replayURL, rounds: probe.rounds, fps: probe.fps)
+                feed.diagnostics = diagnostics
+                feed.onFrameError = { [weak self] message in
+                    Task { @MainActor in
+                        self?.diagnostics?.write(["kind": "replay_error", "detail": message])
+                        self?.statusMessage = "重播失敗：\(message)"
+                    }
+                }
+                replay = feed
+                try feed.start()
+                diagnostics?.write(["kind": "replay_start", "rounds": probe.rounds,
+                                    "fps": probe.fps])
+                scanTask?.cancel()
+                scanTask = Task { [weak self] in await self?.scanLoop(feed.frames) }
+            } else {
+                camera.preferredFPS = settings.scanFPS
+                try camera.start()
+                // Take the stream outside the closure: `camera` is a property, and a weak-captured
+                // `self?.camera.frames` would silently stop the loop when the model goes away
+                // mid-frame instead of draining the stream it was given.
+                let stream = camera.frames
+                scanTask?.cancel()
+                scanTask = Task { [weak self] in await self?.scanLoop(stream) }
+            }
             isScanning = true
             await reloadRecords()
             // Retention runs once per launch, before the first frame: pruning while the
             // shutter is busy would make a lock stutter for no reason.
             let pruned = await pruneIfNeeded()
             if pruned > 0 { statusMessage = "已按保留天數清掉 \(pruned) 筆舊紀錄" }
-            scanTask?.cancel()
-            scanTask = Task { [weak self] in await self?.scanLoop() }
         } catch {
             statusMessage = "相機啟動失敗：\(error.localizedDescription)"
+            diagnostics?.write(["kind": "start_failed", "detail": error.localizedDescription])
         }
     }
 
     func stop() {
         scanTask?.cancel()
         scanTask = nil
+        replay?.stop()
+        replay = nil
         camera.stop()
         isScanning = false
     }
@@ -225,10 +308,21 @@ final class ScanViewModel {
 
     // MARK: scan loop
 
-    private func scanLoop() async {
-        for await frame in camera.frames {
+    private func scanLoop(_ stream: AsyncStream<FrameRef>) async {
+        for await frame in stream {
             guard !Task.isCancelled else { break }
             await processFrame(frame)
+        }
+        diagnostics?.write(["kind": "scan_loop_end", "frames": scanFrames])
+    }
+
+    /// Machine-readable phase for the evidence file.  The UI wording goes through copy review;
+    /// these names must not, or a month of pulled logs stops being comparable.
+    static func phaseName(_ phase: ScanPhase) -> String {
+        switch phase {
+        case .searching: return "searching"
+        case .aligning(let reason): return "aligning:\(reason.rawValue)"
+        case .reading(let accepted, let needed): return "reading:\(accepted)/\(needed)"
         }
     }
 
@@ -348,6 +442,22 @@ final class ScanViewModel {
             statusMessage = Self.describe(hint)
         }
         scanFrames += 1
+        // The frame-by-frame answer to 「辨識不到」: input geometry, how many text lines the
+        // engine returned, how many cleared the gates, and what they were called.  Written every
+        // frame while a diagnostic session is open — the sampling that keeps the console quiet
+        // would also be able to skip the only frame that worked.
+        diagnostics?.write([
+            "kind": "scan",
+            "seq": scanFrames,
+            "size": "\(Int(frameSize.width))x\(Int(frameSize.height))",
+            "lines": candidates.count,
+            "accepted": boxes.filter(\.accepted).count,
+            "plates": Array(boxes.compactMap { $0.accepted ? $0.label : nil }.prefix(3)),
+            "sharpness": (boxes.map(\.sharpness).max() ?? 0).rounded(toPlaces: 3),
+            "detectMs": detectMs.rounded(toPlaces: 2),
+            "phase": Self.phaseName(phase),
+            "source": replay == nil ? "camera" : "replay",
+        ])
         if scanFrames % 15 == 0 {
             let accepted = boxes.filter(\.accepted).count
             let labels = boxes.compactMap { $0.accepted ? $0.label : nil }.prefix(3).joined(separator: ",")
@@ -439,6 +549,15 @@ final class ScanViewModel {
                         reading: PlateReading, candidate: EngineCandidate, buffer: CVPixelBuffer,
                         revocableUntil: Date, evidence: [FrameEvidence], jpeg: Data? = nil) async {
         let stamp = settings.saveLocation ? location.stamp() : LocationService.Stamp.off
+        diagnostics?.write([
+            "kind": "event",
+            "plate": plate,
+            "raw": reading.rawText,
+            "repairs": RepairTrace.encode(reading.repairs) ?? "",
+            "votes": evidence.count,
+            "fused": confidence.fused.rounded(toPlaces: 3),
+            "source": replay == nil ? "camera" : "replay",
+        ])
         let draft = PlateEvent(timestamp: Date(), plate: plate, plateRaw: reading.rawText,
                                repairFrom: RepairTrace.encode(reading.repairs), kind: kind,
                                confidenceRaw: confidence.raw, confidenceGram: confidence.grammar,
