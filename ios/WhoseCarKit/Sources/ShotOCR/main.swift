@@ -15,6 +15,7 @@
 // list (`zh-Hans`, `zh-Hant`, `en-US`, `ja`) changed none of that.  UI strings are therefore
 // verified through the accessibility tree, in `WhoseCarUITests`, not here.
 import Foundation
+import ImageIO
 import Vision
 import WhoseCarKit
 
@@ -38,10 +39,20 @@ guard !arguments.isEmpty else {
         ("usage: shot-ocr <image> [image...]\n"
          + "       SHOT_OCR_ACCURATE=1      .accurate instead of the app's default .fast\n"
          + "       SHOT_OCR_LANGS=xx-YY,zz  override the list (app default: en-US,zh-Hant)\n"
+         + "       SHOT_OCR_ORIENT=right     rotate that way first, through FrameNormalizer\n"
+         + "       SHOT_OCR_NOEXIF=1         ignore EXIF, i.e. feed raw camera pixels\n"
          + "       SHOT_OCR_SUPPORTED=1     print what this OS says it can read\n").data(using: .utf8)!)
     exit(2)
 }
 // Default matches the app (spec §4.3: `.accurate` is 37x slower for nothing).
+/// `right`/`left`/`down`/`up`, mirroring the EXIF numbers `FrameOrientation` is keyed by.
+let orientationNames = ["up": 1, "down": 3, "right": 6, "left": 8]  // Apple's numbers
+let forcedOrientation = environment["SHOT_OCR_ORIENT"]
+    .flatMap { name in orientationNames[name.lowercased()].map(Int32.init) }
+    .flatMap(FrameOrientation.init(rawValue:))
+/// `SHOT_OCR_NOEXIF` stands in for the camera: pixels exactly as the sensor delivered them,
+/// which is how the first device build saw every frame.
+let ignoreExif = environment["SHOT_OCR_NOEXIF"] != nil
 let level: VisionLevel = environment["SHOT_OCR_ACCURATE"] != nil ? .accurate : .fast
 let languages = environment["SHOT_OCR_LANGS"].map { $0.split(separator: ",").map(String.init) }
     ?? ["en-US", "zh-Hant"]
@@ -50,10 +61,22 @@ var failures = 0
 
 for argument in arguments {
     let url = URL(fileURLWithPath: argument)
-    guard let data = try? Data(contentsOf: url), let buffer = PixelBufferFactory.decode(data) else {
-        print("LOAD FAIL \(argument)")
-        failures += 1
-        continue
+    guard let data = try? Data(contentsOf: url) else {
+        print("LOAD FAIL \(argument)"); failures += 1; continue
+    }
+    var buffer: CVPixelBuffer?
+    if ignoreExif, let source = CGImageSourceCreateWithData(data as CFData, nil),
+       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+        buffer = PixelBufferFactory.draw(image)
+    } else {
+        buffer = PixelBufferFactory.decode(data)
+    }
+    if let forced = forcedOrientation, let made = buffer,
+       let rotated = FrameNormalizer.rotate(made, by: forced) {
+        buffer = rotated
+    }
+    guard let buffer else {
+        print("LOAD FAIL \(argument)"); failures += 1; continue
     }
     let start = Date()
     let lines = ocr.lines(in: buffer)

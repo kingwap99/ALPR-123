@@ -110,10 +110,20 @@ public enum PixelBufferFactory {
 
     /// Decode JPEG/PNG bytes and draw them into a fresh BGRA buffer (same format the camera
     /// emits, so measured numbers transfer).
+    ///
+    /// EXIF orientation is honoured here because the shutter path feeds `AVCapturePhotoOutput`
+    /// JPEGs straight in, and `CGContext.draw` ignores the orientation tag: a photo saved
+    /// sideways would be OCR-ed sideways, the same class of bug the live path just hit
+    /// (`FrameOrientation`).  When no tag is present the pixels are taken as upright — that is
+    /// what the fixtures are, and guessing `.right` here would silently rotate every test image.
     public static func decode(_ data: Data) -> CVPixelBuffer? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        return draw(image)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let orientation = FrameOrientation(attribute: properties?[kCGImagePropertyOrientation] as Any,
+                                          fallback: .up)
+        guard let drawn = draw(image) else { return nil }
+        return FrameNormalizer.rotate(drawn, by: orientation)
     }
 
     public static func draw(_ image: CGImage, scale: Double = 1.0) -> CVPixelBuffer? {

@@ -3,6 +3,8 @@
 // 才是 A 模式的頭號風險，不是模型。
 import AVFoundation
 import CoreImage
+import ImageIO
+import os
 import Foundation
 import WhoseCarKit
 
@@ -32,6 +34,11 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let photoOutput = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "com.kingwap99.whosecar.camera", qos: .userInteractive)
     private let lock = NSLock()
+    /// Field evidence for the question "did the frame reach Vision upright?".  This is the
+    /// number that was missing when the shipped build read nothing on a real iPhone while every
+    /// simulator test passed: the preview layer rotates by itself, so the screen looked right.
+    let log = Logger(subsystem: "com.kingwap99.whosecar", category: "camera")
+    private var yieldedFrames = 0
 
     /// Frame rate cap for the scan loop: 15 fps, matching spec §6.1's 6–8 fps budget with
     /// headroom for the shutter path.
@@ -140,7 +147,17 @@ final class CameraService: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        continuation.yield(FrameRef(buffer: buffer))
+        // The attachment is authoritative when AVFoundation writes one; a portrait-locked app
+        // with the back camera otherwise owes Vision a 90° clockwise turn (see FrameOrientation).
+        let attachment = CMGetAttachment(sampleBuffer, key: kCGImagePropertyOrientation,
+                                         attachmentModeOut: nil)
+        let orientation = FrameOrientation(attribute: attachment as Any)
+        let upright = FrameNormalizer.rotate(buffer, by: orientation) ?? buffer
+        continuation.yield(FrameRef(buffer: upright))
+        yieldedFrames += 1
+        if yieldedFrames == 1 || yieldedFrames % 60 == 0 {
+            log("frame #\(self.yieldedFrames, privacy: .public) \(CVPixelBufferGetWidth(buffer), privacy: .public)x\(CVPixelBufferGetHeight(buffer), privacy: .public) exif=\(orientation.rawValue, privacy: .public) handed=\(CVPixelBufferGetWidth(upright), privacy: .public)x\(CVPixelBufferGetHeight(upright), privacy: .public) rotated=\(orientation != .up, privacy: .public)")
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput,
