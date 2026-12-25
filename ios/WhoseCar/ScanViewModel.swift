@@ -61,12 +61,19 @@ final class ScanViewModel {
     /// constant) to keep its crop math identical to the preview's.
     var frameSize: CGSize = CGSize(width: 1280, height: 720)
 
-    /// 掃描頁「最近 N 筆」浮水印（§8.1）。空名單回空陣列，讓整個浮水印消失，
-    /// 而不是在取景框上蓋一排「尚無紀錄」。
+    /// 掃描頁「最近 N 筆」浮水印（§8.1）——**同一車號折成一列，兩個時間分開給**（2026-12-25 回饋第 1 條）。
     ///
-    /// - Parameter now: injectable so the wording can be tested against a fixed clock.
-    func recentWatermark(now: Date = Date(), limit: Int = 5) -> [String] {
-        PlateCard.recentWatermark(for: records.prefix(limit).map { $0 }, now: now, limit: limit)
+    /// 舊版這裡是 `records.prefix(limit)`：真機資料庫實測 `DL-7068` 有 9 筆目擊，
+    /// 於是最上面五列全是同一塊牌，而且每一列只有「剛剛」這種相對時間；他按了「加入監控」之後
+    /// 又掃到一次，看到的就是「加入監控把出現時間改掉了」。折疊＋時鐘時間才講得清楚：
+    /// 第一列是目擊（`events`），第二列是加入監控（`watched_plates.created_ms`），兩個來源互不干擾。
+    func recentEntries(limit: Int = 5) -> [RecentEntry] {
+        PlateCard.recentEntries(for: records, watchAddedAt: watchAddedTimes, limit: limit)
+    }
+
+    /// 只讀快取，不在 `body` 裡查資料庫。名單變動與啟動時由 `refreshWatchCache()` 更新。
+    private var watchAddedTimes: [String: Date] {
+        watchCache.reduce(into: [:]) { partial, pair in partial[pair.key] = pair.value.created }
     }
 
     struct OverlayBox: Identifiable, Equatable {
@@ -91,6 +98,10 @@ final class ScanViewModel {
         var kindLabel: String
         var confidence: Double
         var revocableUntil: Date
+        /// 這一列在名單上時要一起講的人（`姓名・電話`）。nil = 不在名單上。
+        /// 回饋第 2 條：「掃描的車號如果 match 到監控車號，要直接顯示相關訊息」——鎖定那一瞬間
+        /// 就要看到人是誰，不能要使用者再去按通知或切到名單頁。
+        var contact: String? = nil
     }
 
     /// 名單命中時**畫面自己講的那一條**（規格 §8.3）。
@@ -105,10 +116,37 @@ final class ScanViewModel {
         var body: String
         var name: String?
         var phone: String?
+        /// 名單上那筆的備註（「紅色那輛」「常停草坡」）。命中當下最有用的就是這一行。
+        var note: String? = nil
+        /// 這一筆在名單上、但當下**刻意不響**（該車號關掉通知，或正在它的靜默時段）。
+        /// 回饋第 2 條之後，畫面那一條一定出現；`muted` 只是解釋「為什麼沒聲音」。
+        var muted: Bool = false
+        var mutedReason: String? = nil
     }
 
     private(set) var watchHit: WatchHit?
     private var watchHitTimer: Task<Void, Never>?
+
+    /// 監控名單的記憶體快取（車號 → 那一筆）。兩邊讀它：
+    /// 「最近」浮水印的第二行（加入監控時間）與命中橫幅／鎖定列的聯絡人。
+    /// 每次名單變動（`watch`／`saveWatch`／`unwatch`）與啟動時都要刷新，否則第二行會停在舊時間。
+    private(set) var watchCache: [String: WatchedPlate] = [:]
+
+    func refreshWatchCache() async {
+        let rows = (try? await store.watched()) ?? []
+        watchCache = Dictionary(uniqueKeysWithValues: rows.map { ($0.plate, $0) })
+    }
+
+    /// 車號在名單上時要顯示的那一行聯絡人（姓名・電話・備註），不在名單上回 nil。
+    func contactLine(for plate: String) -> String? {
+        guard let entry = watchCache[plate] else { return nil }
+        let fields: [String?] = [entry.name, entry.phone, entry.note]
+        let parts = fields.compactMap { field -> String? in
+            guard let field, !field.isEmpty else { return nil }
+            return field
+        }
+        return parts.isEmpty ? "已加入監控" : parts.joined(separator: "・")
+    }
 
     // MARK: collaborators
 
@@ -195,6 +233,7 @@ final class ScanViewModel {
     // MARK: lifecycle
 
     func start() async {
+        await refreshWatchCache()
         do {
             if settings.saveLocation { location.start() }
             if let probe {
@@ -356,6 +395,10 @@ final class ScanViewModel {
             if try await store.watched(plate: plate) == nil {
                 _ = try await store.watch(WatchedPlate(plate: plate, note: "啟動參數模擬"))
             }
+            // 名單快取是「加入監控時間」的來源（`watchAddedTimes`）。真實路徑靠 `watch()` 順手更新它，
+            // 這個鉤子直接寫 store，所以這裡要自己補一次——否則這一版的浮水印永遠不會出現第二行，
+            // UI 測試要驗的那「已監控・HH:mm 加入」就會假紅。
+            await refreshWatchCache()
         } catch {
             statusMessage = "模擬寫名單失敗：\(error.localizedDescription)"
             return
@@ -451,6 +494,11 @@ final class ScanViewModel {
         if stageTimings.count > 200 { stageTimings.removeFirst(stageTimings.count - 200) }
 
         var boxes: [OverlayBox] = []
+        /// 框級日誌（§10.5）。之前 `scan` 那行只有「幾個框、過閘門幾個、讀成什麼」，
+        /// 於是他問「那一幀為什麼回傳一條直式的文字條」時，日誌根本答不了——幾何與拒因都沒記。
+        /// 這裡把引擎自己的文字框、校正後的車牌框、長寬比與拒因全部記下來；
+        /// 只有 diag 開著才組這個陣列，關閉時不多花一次字串格式化。
+        var boxLog: [[String: Any]] = []
         var tooFarInView = false
         for (index, item) in pending.enumerated() {
             let candidate = item.candidate
@@ -468,6 +516,11 @@ final class ScanViewModel {
             // legible plate sits in frame (measured on the 110px fixture).
             let tooFar = reading.isAccepted && { if case .tooSmall = verdict { return true }; return false }()
             if tooFar { tooFarInView = true }
+            if diagnostics != nil {
+                boxLog.append(Self.boxFields(candidate: candidate, plateBox: plateBox,
+                                             calibration: calibration, reading: reading,
+                                             verdict: verdict, sharpness: sharpness))
+            }
             boxes.append(OverlayBox(rect: plateBox, rawRect: item.candidate.box,
                                     sharpness: sharpness, tooFar: tooFar,
                                     label: accepted || tooFar ? (reading.plate ?? reading.normalized) : candidate.text,
@@ -529,6 +582,7 @@ final class ScanViewModel {
             "lines": candidates.count,
             "accepted": boxes.filter(\.accepted).count,
             "plates": Array(boxes.compactMap { $0.accepted ? $0.label : nil }.prefix(3)),
+            "boxes": Array(boxLog.prefix(Self.boxLogLimit)),
             "sharpness": (boxes.map(\.sharpness).max() ?? 0).rounded(toPlaces: 3),
             "detectMs": detectMs.rounded(toPlaces: 2),
             "phase": Self.phaseName(phase),
@@ -538,6 +592,46 @@ final class ScanViewModel {
             let accepted = boxes.filter(\.accepted).count
             let labels = boxes.compactMap { $0.accepted ? $0.label : nil }.prefix(3).joined(separator: ",")
             scanLog.log("scan #\(self.scanFrames, privacy: .public) size=\(Int(self.frameSize.width), privacy: .public)x\(Int(self.frameSize.height), privacy: .public) lines=\(candidates.count, privacy: .public) accepted=\(accepted, privacy: .public) plate=\(labels.isEmpty ? "-" : labels, privacy: .public)")
+        }
+    }
+
+    /// How many boxes one `scan` record carries.  A frame of dense signage returns dozens; the
+    /// sink rotates at a fixed byte budget, and losing the tail of a text-heavy frame is fine as
+    /// long as the plate-shaped candidates (sorted first) survive.
+    static let boxLogLimit = 8
+
+    /// One candidate as the diagnostic records it.
+    ///
+    /// `raw` is the engine's own text box in the **rotated** frame coordinates, and `plate` is the
+    /// calibrated rectangle we actually trust — 「那一框到底是直的還是扁的」 can only be answered
+    /// if both are present, because the calibration is exactly what turns a tall text line into a
+    /// wide plate.  `aspect` is the calibrated ratio (the number `PlateBoxFilter` judged), and
+    /// `verdict` names the gate that rejected it, so a 回傳直式文字條 frame becomes a quotable row.
+    static func boxFields(candidate: EngineCandidate, plateBox: CGRect,
+                          calibration: BoxCalibration, reading: PlateReading,
+                          verdict: PlateBoxFilter.Verdict, sharpness: Double) -> [String: Any] {
+        let plate = calibration.plateSize(boxWidthPx: candidate.widthPx, boxHeightPx: candidate.heightPx)
+        var fields: [String: Any] = [
+            "raw": Self.geometry(candidate.box),
+            "plate": Self.geometry(plateBox),
+            "aspect": (plate.width / max(1, plate.height) * 100).rounded() / 100,
+            "verdict": Self.verdictName(verdict),
+            "grammar": reading.isAccepted ? "ok" : "reject",
+            "text": String(candidate.text.prefix(24)),
+        ]
+        if sharpness > 0 { fields["sharpness"] = (sharpness * 1000).rounded() / 1000 }
+        return fields
+    }
+
+    static func geometry(_ rect: CGRect) -> String {
+        "\(Int(rect.origin.x)),\(Int(rect.origin.y)),\(Int(rect.width)),\(Int(rect.height))"
+    }
+
+    static func verdictName(_ verdict: PlateBoxFilter.Verdict) -> String {
+        switch verdict {
+        case .plausible: return "plausible"
+        case .tooSmall(let widthPx): return "tooSmall:\(widthPx)"
+        case .badAspect(let aspect): return "badAspect:\(aspect)"
         }
     }
 
@@ -557,6 +651,19 @@ final class ScanViewModel {
     /// ~270x140 px), so eight of them stay far inside the 8 fps budget (spec §6.1) even on a
     /// frame dense with text.
     static let sharpnessBudgetPerFrame = 8
+
+    /// 為什麼這一筆沒有響。話要講具體，不然使用者只會以為 app 壞了。
+    static func mutedText(_ decision: WatchDecision) -> String {
+        switch decision.reason {
+        case .mutedByPlate: return "這一筆的通知是關掉的（名單上可打開）"
+        case .quiet(let start, let end):
+            return "現在是它的靜默時段 \(String(format: "%02d:%02d", start / 60, start % 60))"
+                + "–\(String(format: "%02d:%02d", end / 60, end % 60))"
+        case .globallyOff: return "設定裡的通知總開關是關的"
+        case .notWatched: return "這塊牌不在名單上"
+        case .notify: return ""
+        }
+    }
 
     private static func describe(_ hint: EngineHint) -> String {
         switch hint {
@@ -654,12 +761,22 @@ final class ScanViewModel {
             if let path {
                 try await store.attachImage(id: id, path: path)
             }
+            // 同一當下也留一張**完整畫面**（回饋第 3 條：「紀錄要同時有完整的照片」）。
+            // 裁切圖答「字怎麼讀」，全景答「那台車當時在哪、旁邊有什麼」。真機收回來的資料庫
+            // 10 筆全部只有 `crops/N.jpg`，事後要證明位置完全沒東西可看。
+            let fullPath = try? writeFrame(jpeg: jpeg, buffer: buffer, id: id)
+            if let fullPath {
+                try await store.attachFullImage(id: id, path: fullPath)
+            }
             lastLock = LockedInfo(plate: plate, kindLabel: kind?.label ?? "車牌",
-                                  confidence: confidence.fused, revocableUntil: revocableUntil)
+                                  confidence: confidence.fused, revocableUntil: revocableUntil,
+                                  contact: contactLine(for: plate))
             statusMessage = nil
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             await reloadRecords()
             scheduleRevoke(for: plate, until: revocableUntil)
+            // 名單可能在別的頁面被動過（新增／改姓名），鎖定這一刻要用最新的聯絡人與加入時間。
+            await refreshWatchCache()
             if settings.saveLocation, stamp.lat != nil { await geocode(id: id) }
             // The notice goes out after the geocode attempt so it can carry an address when
             // the device happens to be online; offline it says 地點待補 instead of nothing.
@@ -747,6 +864,7 @@ final class ScanViewModel {
         } catch {
             return "寫入名單失敗：\(error.localizedDescription)"
         }
+        await refreshWatchCache()
     }
 
     /// 表單專用的全寫路徑：三個欄位照使用者當下看到的存，留空就是清空。
@@ -764,11 +882,13 @@ final class ScanViewModel {
         } catch {
             return "寫入名單失敗：\(error.localizedDescription)"
         }
+        await refreshWatchCache()
     }
 
     func unwatch(plate: String) async {
         _ = try? await store.unwatch(plate: plate)
         NotificationService.cancel(plate: plate)
+        await refreshWatchCache()
     }
 
     /// Where a watched plate rang or stayed quiet, and why — the list page shows this so the
@@ -814,16 +934,23 @@ final class ScanViewModel {
 
     private func notifyIfWatched(id: Int64, plate: String, kind: PlateKind?) async {
         guard settings.notifyWatched else { return }
+        // 先在名單上，才有這一條（不在名單上的車號不該被畫面插播）。
+        let entry = try? await store.watched(plate: plate)
+        guard let entry else { return }
         let decision = await watchDecision(plate: plate)
-        guard decision.shouldNotify else { return }
         let row = (try? await store.event(id: id)) ?? PlateEvent(timestamp: Date(), plate: plate,
                                                                  plateRaw: plate, engine: engineName)
-        let entry = try? await store.watched(plate: plate)
         let text = WatchPolicy.notificationText(plate: plate, kind: kind, address: row.address,
-                                               at: Date(), name: entry?.name, phone: entry?.phone)
-        // 畫面上那一條先講（§8.3）：它不靠任何權限，所以它一定要出現。
+                                               at: Date(), name: entry.name, phone: entry.phone)
+        // 回饋第 2 條：「掃描的車號如果 match 到監控車號，要直接顯示相關訊息」。
+        // 舊版這裡是 `guard decision.shouldNotify else { return }` —— 那一筆關掉通知、
+        // 或正對著它的靜默時段時，**畫面也一起什麼都不顯示**，等於名單在最應該起作用的時候失靈。
+        // 現在畫面這一條一定出現；`muted` 只負責解釋為什麼沒有聲音。
         presentWatchHit(WatchHit(plate: plate, title: text.title, body: text.body,
-                                 name: entry?.name, phone: entry?.phone))
+                                 name: entry.name, phone: entry.phone, note: entry.note,
+                                 muted: !decision.shouldNotify,
+                                 mutedReason: decision.shouldNotify ? nil : Self.mutedText(decision)))
+        guard decision.shouldNotify else { return }
         await NotificationService.deliver(title: text.title, body: text.body, identifier: plate)
         // 送出去不等於看得見。權限被系統關掉時 `add()` 會成功、通知卻永遠不會出現，
         // 使用者手上就只剩「我掃到了卻沒反應」這一種感覺 —— 所以這句話在這裡講，不是等他去設定頁。
@@ -855,6 +982,8 @@ final class ScanViewModel {
     func delete(_ event: PlateEvent) async {
         _ = try? await store.delete(id: event.id)
         removeCrop(path: event.imagePath)
+        // 全景檔（v4）也要跟著走，不然刪一筆紀錄會在手機裡留一張孤兒照片。
+        removeCrop(path: event.fullImagePath)
         await reloadRecords()
     }
 
@@ -888,6 +1017,7 @@ final class ScanViewModel {
         lockMachine.revoke(plate: last.plate)
         _ = try? await store.delete(id: row.id)
         removeCrop(path: row.imagePath)
+        removeCrop(path: row.fullImagePath)
         lastLock = nil
         await reloadRecords()
     }
@@ -899,7 +1029,8 @@ final class ScanViewModel {
             guard let self, let last = self.lastLock, last.plate == plate else { return }
             // Window elapsed: the toast disappears, the record stays.
             self.lastLock = LockedInfo(plate: last.plate, kindLabel: last.kindLabel,
-                                       confidence: last.confidence, revocableUntil: date)
+                                       confidence: last.confidence, revocableUntil: date,
+                                       contact: last.contact)
         }
     }
 
@@ -970,6 +1101,31 @@ final class ScanViewModel {
         return "crops/\(id).jpg"
     }
 
+    /// 整張當下的畫面（不做任何裁切）。獨立一個 `frames/` 資料夾，讓裁切圖與全景在檔案系統上
+    /// 分開：刪檔、看容量、之後要單獨匯出全景，都分得清楚。
+    ///
+    /// 掃描那條路徑只拿得到 `CVPixelBuffer`（1280x720 層級），用 0.7 品質實測大約幾十 KB 到
+    /// 兩百多 KB，車牌上的字仍舊讀得清楚；快門那條路徑本來就有全尺寸 JPEG，直接留原圖，
+    /// 不重新壓縮成小圖。
+    private func writeFrame(jpeg: Data?, buffer: CVPixelBuffer, id: Int64) throws -> String? {
+        let directory = try frameDirectory()
+        let url = directory.appendingPathComponent("\(id).jpg")
+        if let jpeg {
+            try jpeg.write(to: url)
+            return "frames/\(id).jpg"
+        }
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let cg = CIContext().createCGImage(image, from: image.extent) else { return nil }
+        try UIImage(cgImage: cg).jpegData(compressionQuality: 0.7)?.write(to: url)
+        return "frames/\(id).jpg"
+    }
+
+    private func frameDirectory() throws -> URL {
+        let dir = storageRoot.appendingPathComponent("frames", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private static func scaledCrop(of image: UIImage, box: CGRect, bufferSize: CGSize) -> UIImage {
         guard let cg = image.cgImage else { return image }
         let scaleX = CGFloat(cg.width) / max(1, bufferSize.width)
@@ -996,6 +1152,22 @@ final class ScanViewModel {
     func cropURL(for event: PlateEvent) -> URL? {
         guard let path = event.imagePath else { return nil }
         return storageRoot.appendingPathComponent(path)
+    }
+
+    /// 完整畫面的檔案位置（回饋第 3 條）。v4 以前的紀錄沒有這一份，回 nil，
+    /// 介面要老實說「這一筆是舊版存的」，不能顯示破圖或拿裁切圖冒充。
+    func fullImageURL(for event: PlateEvent) -> URL? {
+        guard let path = event.fullImagePath else { return nil }
+        let url = storageRoot.appendingPathComponent(path)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 名單那一列要顯示的「最後目擊」——從 `records`（目擊）算，**不是**從名單算。
+    /// 這正是回饋第 1 條要分離的兩個時間之一；另一個是 `WatchedPlate.created`。
+    func sightingSummary(for plate: String) -> (time: Date, count: Int)? {
+        let rows = records.filter { $0.plate == plate }
+        guard let newest = rows.map(\.timestamp).max() else { return nil }
+        return (newest, rows.count)
     }
 
     /// 截圖比對卡（§3 之 4b）的資料：車號決定牌面，截圖決定明暗。

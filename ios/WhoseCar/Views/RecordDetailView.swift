@@ -32,6 +32,9 @@ struct RecordDetailView: View {
             }
         }
         .navigationTitle("紀錄")
+                .fullScreenCover(item: $fullPhoto) { photo in
+                    FullPhotoViewer(image: photo.image)
+                }
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .toolbar {
@@ -67,6 +70,38 @@ struct RecordDetailView: View {
                 crop
                     .frame(maxWidth: .infinity).frame(height: 180)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+
+                // 完整畫面（回饋第 3 條：「紀錄要同時有完整的照片」）。裁切圖答的是「字怎麼讀」，
+                // 這一張答的是「那台車當時在哪、旁邊有什麼」——事後要證明位置，只有裁切圖是沒東西可看的。
+                GroupBox("完整畫面") {
+                    // 這裡是 `content(_ event: PlateEvent)`，參數把可選的 `@State event` 遮蔽掉了，
+                    // 所以直接傳值，不要再 flatMap。
+                    if let url = model.fullImageURL(for: event),
+                       let image = UIImage(contentsOfFile: url.path) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button { fullPhoto = FullPhoto(image: image) } label: {
+                                Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("fullPhotoButton")
+                            HStack {
+                                Text("點一下看大圖").font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                                    Text("\(size / 1024) KB").font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(4)
+                    } else {
+                        Text("這一筆是舊版存的，只有車牌裁切圖；從這一版開始，每筆紀錄都會同時留完整畫面。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("fullPhotoMissing")
+                            .padding(4)
+                    }
+                }
 
                 plateBlock(event)
 
@@ -246,6 +281,14 @@ struct RecordDetailView: View {
         .buttonStyle(.bordered)
     }
 
+    /// 完整畫面的大圖檢視。用 fullScreenCover 是因為詳情頁本身已經在 navigation stack 裡，
+    /// 再 push 一層會讓「返回」變成兩下。
+    ///
+    /// 刻意包一層 `FullPhoto`，不是幫 `UIImage` 加 `Identifiable`：那是 UIKit 型別，對它做
+    /// retroactive conformance 會變成全 app 都看得到的全域擴充，日後 SDK 自己提供了 `id`
+    /// 就會撞名。包一層結構體同時保證「每一次點擊都是一個新的 item」，大圖才會重新呈現。
+    @State private var fullPhoto: FullPhoto?
+
     @ViewBuilder private var crop: some View {
         if let url = event.flatMap(model.cropURL(for:)), let image = UIImage(contentsOfFile: url.path) {
             Image(uiImage: image).resizable().scaledToFit()
@@ -300,4 +343,39 @@ struct RecordDetailView: View {
         if noteDraft.isEmpty { noteDraft = row.note ?? "" }
         watchedEntry = await model.watchedEntry(plate: row.plate)
     }
+}
+
+
+/// 全螢幕看完整畫面：雙指放大交給 `UIScrollView`，單指點一下關閉。
+/// 這一頁存在的唯一理由是「我要看清那台車停在哪裡」，所以不放任何按鈕遮到圖。
+struct FullPhotoViewer: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            ScrollView([.horizontal, .vertical]) {
+                Image(uiImage: image).resizable().scaledToFit()
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title).foregroundStyle(.white, .black.opacity(0.5))
+            }
+            .padding()
+            .accessibilityLabel("關閉大圖")
+            .accessibilityIdentifier("closeFullPhoto")
+        }
+    }
+}
+
+
+/// `fullScreenCover(item:)` 要的 Identifiable 載體。
+///
+/// 為什麼不直接對 `UIImage` 加 conformance：它是 UIKit 的型別，retroactive conformance 是對
+/// 整個模組生效的全域改動，日後 SDK 自己提供了 `id` 就會變成含糊引用。包一層結構體同時還修掉
+/// 一個實際行為：拿物件辨識度做 id 時，同一張圖第二次點擊不會被當成新的 item，大圖就不會再呈現。
+struct FullPhoto: Identifiable {
+    let id = UUID()
+    let image: UIImage
 }

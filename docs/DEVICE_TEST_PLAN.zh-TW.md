@@ -419,9 +419,22 @@ tools/venv/bin/python tools/measure_overlay_boxes.py /tmp/wc_shots/IMG_833{8,9,4
 2. **標註位置**：標註必須在框上方且左緣對齊、單行不折；車牌貼畫面上緣時翻到框下方。
    驗法：把車牌對到畫面最上方截一張，確認 `DL-7068` 這行字沒有壓在牌面上。
 
-### 10.5 「那一幀為什麼回傳直式文字條」——仍未結案
+### 10.5 「那一幀為什麼回傳直式文字條」——build 6 起有框級日誌可查
 
-截圖只能證明結果，證不了原因。要結案必須讓手機自己講：裝 build 5 →
+截圖只能證明結果，證不了原因。build 5 之前手機**根本沒記框的幾何**，所以這一題無法結案；
+build 6 起 `scan` 那行多帶一個 `boxes` 陣列，每個候選一筆：
+
+| 欄位 | 意義 |
+|---|---|
+| `raw` | Vision 自己的文字框 `x,y,w,h`（**旋轉後**的緩衝區像素，不是螢幕像素） |
+| `plate` | 經 `BoxCalibration.plateRect(from:)` 校正、高度封頂後的車牌框 |
+| `aspect` | 校正後的長寬比，也就是 `PlateBoxFilter` 實際判定用的那個數字 |
+| `verdict` | `plausible`／`tooSmall:<寬>`／`badAspect:<比>` — 拒因直接寫在框上 |
+| `grammar` | `ok`／`reject`（`PlateReader` 的文法判定） |
+| `text` | 引擎讀到的原文（截斷 24 字元） |
+| `sharpness` | 有量才算；量不到就不寫（缺失不當 0） |
+
+取回方法（手機要**解鎖**，否則 `process launch` 會 FBSOpenApplication error 7）：
 
 ```sh
 xcrun devicectl device process launch --terminate-existing \
@@ -429,9 +442,12 @@ xcrun devicectl device process launch --terminate-existing \
 # 對著車牌掃約 40 秒，回 Mac：
 xcrun devicectl device copy from --device 00008110-001845A81E3A201E \
   --domain-type appDataContainer --domain-identifier com.kingwap99.whosecar \
-  "Library/Application Support/WhoseCar/probe/diagnostics/run.jsonl" /tmp/wc_probe/
+  --source "Library/Application Support/WhoseCar/probe/diagnostics/run.jsonl" \
+  --destination /tmp/wc_probe/
 ```
 
-日誌裡查 `boxes` / `candidates` / `rejected`，看該幀的 raw rect 與 `badAspect` 拒因。
-**在此之前不可對外宣稱「框的位置已修好」**；目前只能說三個可反推的成因（疊層尺寸、
-高度標定、標註折行）已修並有測試釘住。
+看這一行就夠：`jq -c 'select(.kind=="scan") | {seq, size, lines, boxes}' /tmp/wc_probe/run.jsonl`。
+判讀：若某一幀 `raw` 是 `w<h`（aspect < 1）而 `verdict` 是 `badAspect`，那就是**引擎自己回傳一條
+直式文字條**、我們照實拒絕，問題在取景與語言清單而不是疊層；若 `raw` 明明是扁的、`plate` 卻變直，
+才是標定/封頂的問題。**這兩種情況的修法完全不同，所以必須先拿到這行日誌才能動疊層。**
+

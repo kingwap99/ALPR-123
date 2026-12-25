@@ -178,6 +178,61 @@ final class SmokeTests: XCTestCase {
         """)
     }
 
+    /// 回饋第 1 條：「最近」清單要把**目擊時間**與**加入監控時間**分開講。
+    ///
+    /// 這一條釘的是他實際看到的症狀：同一車號一直掃到、又剛按了加入監控，結果清單上只剩
+    /// 「剛剛」，於是他讀成「加入監控把出現時間改掉了」。現在一個車號一列，
+    /// 第一行一定是時鐘時間（含秒），加入過的第二行另外寫「已監控・HH:mm 加入」。
+    func testRecentWatermarkSeparatesSightingAndWatchTimes() throws {
+        let app = launchApp(extraArguments: ["-WhoseCarSimulateHit", "adf1101"])
+
+        // 查法用 label 開頭比對，不是 accessibilityIdentifier：這台模擬器（iOS 27.3）上
+        // `Text` 的 identifier 查不到（實測 `staticTexts["recentEntry-ADF-1101"]` 回不存在，
+        // 但同一幀的 label 明明在），而 repo 裡查得到的都是 button/textField。少一個框架變數，
+        // 紅掉時才確定是 App 的問題。
+        let sighting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "ADF-1101"))
+            .firstMatch
+        XCTAssertTrue(sighting.waitForExistence(timeout: 20),
+                      "掃到之後「最近」裡要有 ADF-1101 這一列；目前畫面文字：\(dumpTexts(app))")
+
+        // 加入監控是**另一行**（另一個資料來源：watched_plates.created_ms）。
+        let watchLine = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "已監控"))
+            .firstMatch
+        XCTAssertTrue(watchLine.waitForExistence(timeout: 10),
+                      "已加入監控的車號要有獨立的一行寫『已監控・HH:mm 加入』；目前畫面文字：\(dumpTexts(app))")
+
+        // 目擊那一行必須自帶時鐘時間（同日到秒）。「只有『剛剛』」就是這次回饋的元兇：
+        // 相對時間單獨出現時，使用者無法判斷那個時間到底是被誰改掉的。
+        let label = sighting.label
+        XCTAssertTrue(label.range(of: #"\d{2}:\d{2}:\d{2}"#, options: .regularExpression) != nil,
+                      "目擊那一行要寫時計（HH:mm:ss），實際讀到：\(label)")
+        // 兩個時間混在同一行時，BEGINSWITH 就會同時抓到彼此；分開才算過。
+        XCTAssertFalse(label.contains("已監控"), "目擊那一行不能把加入監控的訊息攪進來：\(label)")
+        XCTAssertFalse(watchLine.label.contains("剛剛"),
+                       "加入監控那一行不能混進目擊的相對時間：\(watchLine.label)")
+        XCTAssertTrue(watchLine.label.contains("加入"),
+                      "第二行要把動詞講成『加入』，實際：\(watchLine.label)")
+    }
+
+    /// 失敗時把畫面上的文字倒出來。沒有這一行，UI 測試紅掉就只剩「找不到元素」這種無法查證的話。
+    private func dumpTexts(_ app: XCUIApplication) -> String {
+        app.staticTexts.allElementsBoundByIndex.map { $0.label }.prefix(30).joined(separator: " | ")
+    }
+
+    /// 回饋第 2 條：掃到名單上的車號時，**命中當下**就要看到相關訊息。
+    ///
+    /// 這一筆是用啟動參數塞進名單的，備註固定是「啟動參數模擬」；橫幅上要把它印出來。
+    /// 舊版在該筆關掉通知或正逢靜默時段時整條都不畫，那是名單在最該起作用的時候失靈。
+    func testWatchHitBannerShowsStoredDetails() throws {
+        let app = launchApp(extraArguments: ["-WhoseCarSimulateHit", "adf1101",
+                                             "-WhoseCarSimulateHitDelay", "4"])
+        let detail = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "啟動參數模擬")).firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 20),
+                      "命中橫幅要直接印出名單上那筆的備註/聯絡人；目前畫面只有："
+                          + "\(app.staticTexts.allElementsBoundByIndex.map(\.label).prefix(30))")
+    }
+
     /// 監控名單的聯絡人（D-10）：姓名與電話要存在名單上，而且要看得見、按得到。
     func testWatchListStoresContactNameAndPhone() throws {
         let app = launchApp()

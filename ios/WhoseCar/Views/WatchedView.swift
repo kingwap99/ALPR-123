@@ -91,6 +91,9 @@ struct WatchedView: View {
 
     private func reload() async {
         entries = await model.watchedPlates()
+        // 目擊時間來自 records；這一頁自己不會新增紀錄，所以一定要主動重讀，
+        // 否則從掃描頁切過來時看到的是上一次進頁的舊時間。
+        await model.reloadRecords()
         await model.refreshNotificationStatus()
         status = "通知權限：\(model.notificationStatusText)"
     }
@@ -119,6 +122,7 @@ struct WatchedView: View {
                     Toggle("通知", isOn: notifyBinding)
                         .labelsHidden()
                 }
+                timeLine
                 contactLine
                 Toggle("靜默時段", isOn: $showQuiet)
                     .onChange(of: showQuiet) { _, on in commit(quiet: on) }
@@ -147,6 +151,30 @@ struct WatchedView: View {
                 }
                 await refresh()
             }
+        }
+
+        /// 兩個時間分開攤開（2026-12-25 回饋第 1 條）。
+        ///
+        /// 真機資料庫裡 `DL-7068` 有 9 筆目擊，掃描在別的分頁也照樣在跑，所以名單上那一列的
+        /// 時間會一直自己跳；他按了「加入監控」剛好和一次新目擊撞在一起，讀起來就成了
+        /// 「加入監控把我的出現時間改掉了」。這兩個數字其實來自不同的表：目擊是 `events`，
+        /// 加入時間是 `watched_plates.created_ms`（`PlateStore.watch` 的 UPDATE 刻意不碰它）。
+        /// 所以這裡一個用「同日到大秒的時鐘時間」、一個用「日期＋時分」，格式不一樣就不可能看錯。
+        @ViewBuilder private var timeLine: some View {
+            HStack(spacing: 12) {
+                if let hit = model.sightingSummary(for: entry.plate) {
+                    Label("目擊 \(PlateCard.clock(hit.time))\u{30FB}共 \(hit.count) 次",
+                          systemImage: "viewfinder")
+                        .foregroundStyle(.primary)
+                } else {
+                    Label("還沒有掃到過", systemImage: "viewfinder")
+                }
+                Label("加入監控 \(WatchedView.dayText(entry.created))", systemImage: "bell.badge")
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .accessibilityIdentifier("watchTimes-\(entry.plate)")
         }
 
         /// 聯絡人那一列。姓名與電話**直接顯示**，不用點進去：這張名單的使用場景是站在車位前
@@ -218,6 +246,14 @@ struct WatchedView: View {
                 return "靜默中 \(WatchedView.minutesText(start))–\(WatchedView.minutesText(end))"
             }
         }
+    }
+
+    /// 加入監控的時間用「日期＋時分」：它幾乎一定是以前的事，只給時分會讓人以為是今天。
+    static func dayText(_ date: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy/MM/dd HH:mm"
+        return format.string(from: date)
     }
 
     static func minutesText(_ minute: Int) -> String {

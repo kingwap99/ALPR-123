@@ -165,3 +165,127 @@ public enum PlateCard {
         events.prefix(max(0, limit)).map { recentLine(for: $0, now: now) }
     }
 }
+
+// MARK: - 「最近」浮水印：兩個時間分開講（2026-12-25 使用者回饋）
+//
+// 回饋原話：「最近車牌的清單的出現時間，再跟車牌被加入監控名單時間分開，因為剛才被加入監控後，
+// 出現的時間也跟著被變更了」。查證結果（他手機收回來的 events.sqlite，10 筆）：
+//
+//   DL-7068  9 筆  09:55:34 → 21:09:13
+//   HDL-7068 1 筆  17:34:44
+//
+// 掃描在切到「紀錄／名單」分頁時照樣在跑（`ScannerView` 在 `TabView` 裡不會被卸載），
+// 同一個車號因此會一直新增目擊列；舊浮水印只有「剛剛」這種相對時間，於是他看到的是
+// 「我按了加入監控，出現時間就跟著跳」。兩件事其實毫不相干，但舊介面沒有能力把這件事講出來。
+// 所以這裡把兩條來源拆成兩個欄位，而且**目擊時間一定是時鐘時間**，不再只用相對措辭。
+public struct RecentEntry: Equatable, Sendable, Identifiable {
+    public var plate: String
+    /// 目擊時間：`events` 裡這個車號**最新一筆**的 timestamp。加入／編輯監控都不會碰到它。
+    public var lastSeen: Date
+    /// 折疊進這一行的目擊次數。真機實測同一車號 9 筆，不折疊會佔掉整個浮水印。
+    public var sightings: Int
+    /// 加入監控時間：`watched_plates.created_ms`。不在名單上 = nil。
+    /// 這是第二個時間，和 `lastSeen` 不同來源；編輯姓名電話不會改它（`PlateStore.watch`
+    /// 的 `ON CONFLICT DO UPDATE` 刻意不含 `created_ms`）。
+    public var watchAdded: Date?
+    /// 地址狀態後綴（§7.2 那三種誠實文案之一，或空字串）。
+    public var placeSuffix: String
+
+    public var id: String { plate }
+
+    public init(plate: String, lastSeen: Date, sightings: Int = 1, watchAdded: Date? = nil,
+                placeSuffix: String = "") {
+        self.plate = plate
+        self.lastSeen = lastSeen
+        self.sightings = sightings
+        self.watchAdded = watchAdded
+        self.placeSuffix = placeSuffix
+    }
+}
+
+public extension PlateCard {
+    /// Fold the sighting rows into one line per plate, newest first, and attach the watch-list
+    /// timestamp as a *separate* field.
+    ///
+    /// Newest row wins for `lastSeen`, and the geocode wording comes from that same newest row,
+    /// so the line never mixes a time from one sighting with an address from another.
+    static func recentEntries(for events: [PlateEvent], watched: [WatchedPlate],
+                              limit: Int = 5) -> [RecentEntry] {
+        recentEntries(for: events,
+                      watchAddedAt: Dictionary(uniqueKeysWithValues: watched.map { ($0.plate, $0.created) }),
+                      limit: limit)
+    }
+
+    /// Same thing from an already-cached plate → 加入時間 map.  The app keeps that cache next to
+    /// the contact fields it needs for the hit banner, and folding must not force a second query.
+    static func recentEntries(for events: [PlateEvent], watchAddedAt: [String: Date],
+                              limit: Int = 5) -> [RecentEntry] {
+        var newest: [String: PlateEvent] = [:]
+        var counts: [String: Int] = [:]
+        for event in events {
+            counts[event.plate, default: 0] += 1
+            if let seen = newest[event.plate], seen.timestamp >= event.timestamp { continue }
+            newest[event.plate] = event
+        }
+        return newest.values
+            .sorted { $0.timestamp > $1.timestamp }
+            .prefix(max(0, limit))
+            .map { event in
+                RecentEntry(plate: event.plate,
+                            lastSeen: event.timestamp,
+                            sightings: counts[event.plate] ?? 1,
+                            watchAdded: watchAddedAt[event.plate],
+                            placeSuffix: placeSuffix(for: event))
+            }
+    }
+
+    /// 折疊後的地點後綴，邏輯與 `recentLine` 完全相同（同一個 §7.2 規則不能有兩份）。
+    static func placeSuffix(for event: PlateEvent) -> String {
+        switch event.geocodeState {
+        case .off: return ""
+        case .resolved: return (event.address?.isEmpty == false) ? "・\(event.address!)" : ""
+        case .pending: return "・地點待補"
+        case .failed: return "・地址查失敗"
+        }
+    }
+
+    /// 時鐘時間。同一天只給 `21:09:13`（浮水印要窄），跨天才補日期。
+    /// 這裡用秒，是因為他這一晚就是靠「21:09:13 變成 21:09:55」才看出掃描還在跑；
+    /// 只顯示到分的話，那個差異根本看不見。
+    static func clock(_ date: Date, now: Date = Date(),
+                      timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let sameDay = calendar.isDate(date, inSameDayAs: now)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = timeZone
+        format.dateFormat = sameDay ? "HH:mm:ss" : "MM/dd HH:mm"
+        return format.string(from: date)
+    }
+
+    /// 第一行：車號＋目擊時鐘＋（相對時間）＋折疊次數。
+    /// 「剛剛」留著是為了不用心算，但它一定跟在同一個絕對時間後面——相對時間單獨出現時，
+    /// 就又會變回「同一列的時間自己會跳」那種無法查證的感覺。
+    static func sightingText(_ entry: RecentEntry, now: Date = Date(),
+                             timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var line = "\(entry.plate)　\(clock(entry.lastSeen, now: now, timeZone: timeZone))"
+        line += "（\(ago(entry.lastSeen, now: now, timeZone: timeZone))）"
+        if entry.sightings > 1 { line += "・這車號看到 \(entry.sightings) 次" }
+        line += entry.placeSuffix
+        return line
+    }
+
+    /// 第二行，只在名單上才有：加入監控的時間。不在名單上回 `nil`（不畫空的第二行）。
+    /// 用「加入」而不是「監控」當動詞，是因為這兩個時間的差別就是「看到」與「記下來」。
+    static func watchText(_ entry: RecentEntry, timeZone: TimeZone = .autoupdatingCurrent) -> String? {
+        guard let added = entry.watchAdded else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = timeZone
+        format.dateFormat = calendar.isDate(added, inSameDayAs: entry.lastSeen) ? "HH:mm" : "MM/dd HH:mm"
+        return "已監控・\(format.string(from: added)) 加入"
+    }
+}

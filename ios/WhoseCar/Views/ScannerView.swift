@@ -41,7 +41,7 @@ struct ScannerView: View {
                     }
                     // §8.1「最近 5 筆」：讓人在按快門前後都看得到剛存了什麼，
                     // 不用跳到紀錄頁再跳回來（那是會讓人不願用這個功能的那種摩擦）。
-                    RecentWatermark(lines: model.recentWatermark())
+                    RecentWatermark(entries: model.recentEntries())
                     Spacer()
                     if let lock = model.lastLock {
                         LockToast(lock: lock, canRevoke: lock.revocableUntil > Date()) {
@@ -118,16 +118,30 @@ struct PhaseChip: View {
 
 /// 掃描頁左上角的最近幾筆。空的時候整塊不畫 —— 蓋著取景框的「尚無紀錄」是純干擾。
 struct RecentWatermark: View {
-    let lines: [String]
+    /// 一個車號一列；同一車號的多筆目擊已經在 Kit 裡折疊過了。
+    let entries: [RecentEntry]
 
     var body: some View {
-        if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("最近").font(.caption2).foregroundStyle(.white.opacity(0.7))
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.caption.monospaced()).foregroundStyle(.white)
-                        .lineLimit(1)
+                ForEach(entries) { entry in
+                    // 兩個時間分開兩行講（回饋第 1 條）：第一行是目擊（events），
+                    // 第二行是加入監控（watched_plates）。擠在同一行時使用者會讀成「時間自己會跳」。
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(PlateCard.sightingText(entry))
+                            .font(.caption.monospaced()).foregroundStyle(.white)
+                            .lineLimit(1)
+                            // identifier 一定要掛在 `Text` 上：VStack 本身不是 accessibility
+                            // element，掛在容器上的識別字 XCUITest 查不到（實測 2026-12-25）。
+                            .accessibilityIdentifier("recentEntry-\(entry.plate)")
+                        if let watch = PlateCard.watchText(entry) {
+                            Text(watch)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.white.opacity(0.75))
+                                .accessibilityIdentifier("recentWatchLine-\(entry.plate)")
+                        }
+                    }
                 }
             }
             .padding(8)
@@ -157,13 +171,21 @@ struct WatchHitBanner: View {
             Text(hit.body)
                 .font(.caption).opacity(0.92)
                 .fixedSize(horizontal: false, vertical: true)
+            if let name = hit.name, !name.isEmpty {
+                Text(name).font(.caption.bold())
+            }
             if let phone = hit.phone, !phone.isEmpty {
-                HStack(spacing: 8) {
-                    if let name = hit.name, !name.isEmpty {
-                        Text(name).font(.caption)
-                    }
-                    PhoneLink(phone: phone).font(.caption.bold())
-                }
+                PhoneLink(phone: phone).font(.caption.bold())
+                    .accessibilityIdentifier("hitPhoneLink")
+            }
+            if let note = hit.note, !note.isEmpty {
+                Text("備註：\(note)").font(.caption2).opacity(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if hit.muted, let reason = hit.mutedReason {
+                // 「為什麼沒響」一定要講出來，不然這一列看起來就像沒反應。
+                Label(reason, systemImage: "bell.slash").font(.caption2).opacity(0.8)
+                    .accessibilityIdentifier("hitMutedReason")
             }
         }
         .foregroundStyle(.white)
@@ -266,6 +288,15 @@ struct LockToast: View {
                 Text(lock.plate).font(.title3.bold().monospaced())
                 Text("\(lock.kindLabel)　信心度 \(Int(lock.confidence * 100))%")
                     .font(.caption).foregroundStyle(.secondary)
+                // 命中監控車號時，人要在鎖定這一刻就出現（回饋第 2 條），
+                // 不是要再去按通知、或切到名單頁用眼睛比對。
+                if let contact = lock.contact {
+                    Text(contact)
+                        .font(.caption.bold())
+                        .foregroundStyle(.tint)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("lockContact")
+                }
             }
             Spacer()
             if canRevoke {

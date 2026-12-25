@@ -36,6 +36,10 @@ public struct PlateEvent: Equatable, Identifiable, Sendable {
     public var boxWidthPx: Int?
     /// Relative path of the reference crop JPEG inside the app's Data container.
     public var imagePath: String?
+    /// 同一當下**整張畫面**的相對路徑（v4）。使用者要求「紀錄要同時有完整的照片」：
+    /// 裁切小圖能證明字怎麼讀，完整畫面才能證明那台車當時在什麼位置、旁邊有什麼參照物。
+    /// 舊紀錄（v4 以前存的）這裡是 nil，介面要能講出「這一筆沒有全景」而不是顯示破圖。
+    public var fullImagePath: String?
     public var latitude: Double?
     public var longitude: Double?
     public var locationAccuracy: Double?
@@ -55,7 +59,7 @@ public struct PlateEvent: Equatable, Identifiable, Sendable {
                 boxWidthPx: Int? = nil, imagePath: String? = nil, latitude: Double? = nil,
                 longitude: Double? = nil, locationAccuracy: Double? = nil,
                 geocodeState: GeocodeState = .off, address: String? = nil, engine: String, note: String? = nil,
-                starred: Bool = false) {
+                starred: Bool = false, fullImagePath: String? = nil) {
         self.starred = starred
         self.id = id
         self.timestamp = timestamp
@@ -73,6 +77,7 @@ public struct PlateEvent: Equatable, Identifiable, Sendable {
         self.sharpness = sharpness
         self.boxWidthPx = boxWidthPx
         self.imagePath = imagePath
+        self.fullImagePath = fullImagePath
         self.latitude = latitude
         self.longitude = longitude
         self.locationAccuracy = locationAccuracy
@@ -105,7 +110,9 @@ public actor PlateStore {
     /// reach the owner, and a sighting list they have to memorize names for is not one they keep.
     /// Bump together with a step in `migrate`: an existing database is upgraded in place and
     /// never rebuilt, because this file is the user's only copy of their sightings (D-5).
-    static let schemaVersion = 3
+    /// v4：`events.full_image_path`。使用者要求「紀錄要同時有完整的照片」——v3 以前只有車牌裁切小圖，
+    /// 事後想證明「那時候整台車就在這」是沒有東西可以看的。
+    static let schemaVersion = 4
 
     /// Every read names its columns.  `ALTER TABLE ADD COLUMN` appends to the end of an
     /// existing table, so `SELECT *` would mean different column indexes on a fresh database
@@ -114,7 +121,8 @@ public actor PlateStore {
         id, ts_ms, plate, plate_raw, repair_from, plate_type, direction,
         confidence_raw, confidence_gram, confidence_fused, frames_voted,
         detector_score, ocr_mean_prob, sharpness, box_width_px, image_path,
-        lat, lon, location_accuracy, geocode_state, address, engine, note, starred
+        lat, lon, location_accuracy, geocode_state, address, engine, note, starred,
+        full_image_path
         """
 
     /// `:memory:` works too, which is what the unit tests use.
@@ -164,7 +172,8 @@ public actor PlateStore {
           address TEXT,
           engine TEXT NOT NULL DEFAULT '',
           note TEXT,
-          starred INTEGER NOT NULL DEFAULT 0
+          starred INTEGER NOT NULL DEFAULT 0,
+          full_image_path TEXT
         );
         """)
         try Self.execute(handle, "CREATE INDEX IF NOT EXISTS events_ts ON events(ts_ms DESC);")
@@ -201,6 +210,10 @@ public actor PlateStore {
                 try Self.addColumnIfMissing(handle, table: "watched_plates", column: "name",
                                             declaration: "TEXT")
                 try Self.addColumnIfMissing(handle, table: "watched_plates", column: "phone",
+                                            declaration: "TEXT")
+            }
+            if found < 4 {
+                try Self.addColumnIfMissing(handle, table: "events", column: "full_image_path",
                                             declaration: "TEXT")
             }
             try Self.setMeta(handle, "schema_version", String(Self.schemaVersion))
@@ -282,6 +295,18 @@ public actor PlateStore {
         guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
     }
 
+    /// 同一筆紀錄的**完整畫面**（不是裁切）。和 `attachImage` 一樣先寫檔再填路徑，
+    /// 所以任何一半失敗時，資料庫裡那欄不會指向一個不存在的檔案。
+    public func attachFullImage(id: Int64, path: String) throws {
+        let sql = "UPDATE events SET full_image_path=? WHERE id=?;"
+        let stmt = try Self.prepare(db, sql)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, path, -1, Self.transient)
+        sqlite3_bind_int64(stmt, 2, id)
+        let code = sqlite3_step(stmt)
+        guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
+    }
+
     /// Address backfill once the device is online (spec §7.2: resolve at most once per row).
     public func markGeocoded(id: Int64, state: GeocodeState, address: String?) throws {
         let sql = "UPDATE events SET geocode_state=?, address=? WHERE id=?;"
@@ -343,8 +368,9 @@ public actor PlateStore {
         return updated
     }
 
-    /// 保留天數裁剪（設定頁 §8.4）。回傳被刪列的截圖相對路徑，讓呼叫端去檔案系統刪檔：
-    /// 資料庫不該假裝知道 `crops/` 被放在哪個 container。
+    /// 保留天數裁剪（設定頁 §8.4）。回傳被刪列的**兩種**截圖相對路徑（裁切＋全景），讓呼叫端
+    /// 去檔案系統刪檔：資料庫不該假裝知道 `crops/` 被放在哪個 container。只回裁切路徑的話，
+    /// 全景檔會變成孤兒永遠留在手機裡 —— 那正是這支 App 最容易被抱怨的那種漏。
     /// 標星的列一律留 — 使用者特別留下的紀錄不該被一個全域開關無聲吃掉。
     public struct PruneResult: Equatable, Sendable {
         public var deleted: Int
@@ -358,7 +384,7 @@ public actor PlateStore {
     @discardableResult
     public func prune(olderThan cutoff: Date, keepStarred: Bool = true) throws -> PruneResult {
         let cutoffMs = Int64(cutoff.timeIntervalSince1970 * 1000)
-        let sql = "SELECT id, image_path FROM events WHERE ts_ms < ?"
+        let sql = "SELECT id, image_path, full_image_path FROM events WHERE ts_ms < ?"
             + (keepStarred ? " AND starred = 0;" : ";")
         var ids: [Int64] = []
         var paths: [String] = []
@@ -368,6 +394,7 @@ public actor PlateStore {
         while sqlite3_step(stmt) == SQLITE_ROW {
             ids.append(sqlite3_column_int64(stmt, 0))
             if let path = Self.text(stmt, 1) { paths.append(path) }
+            if let full = Self.text(stmt, 2) { paths.append(full) }
         }
         guard !ids.isEmpty else { return PruneResult(deleted: 0, imagePaths: []) }
         // One transaction: a prune that dies halfway must not leave half a retention window.
@@ -640,7 +667,7 @@ public actor PlateStore {
     private enum Column: Int32 {
         case id = 0, ts, plate, plateRaw, repairFrom, kind, direction
         case confRaw, confGram, confFused, framesVoted, detectorScore, ocrProb, sharpness, boxWidth
-        case imagePath, lat, lon, accuracy, geocodeState, address, engine, note, starred
+        case imagePath, lat, lon, accuracy, geocodeState, address, engine, note, starred, fullImagePath
     }
 
     private static func rows(_ handle: OpaquePointer?, _ sqlText: String, bind binds: [Any]) throws -> [PlateEvent] {
@@ -682,7 +709,8 @@ public actor PlateStore {
                 address: Self.text(stmt, Column.address.rawValue),
                 engine: Self.text(stmt, Column.engine.rawValue) ?? "",
                 note: Self.text(stmt, Column.note.rawValue),
-                starred: sqlite3_column_int(stmt, Column.starred.rawValue) != 0))
+                starred: sqlite3_column_int(stmt, Column.starred.rawValue) != 0,
+                fullImagePath: Self.text(stmt, Column.fullImagePath.rawValue)))
         }
         return out
     }

@@ -392,6 +392,72 @@ tools/venv/bin/python tools/measure_overlay_boxes.py /tmp/wc_shots/IMG_833{8,9,4
 那幾行日誌抓回來（§10.2 與 `DEVICE_TEST_PLAN` §5）才能結案。
 在這之前不能宣稱「框的位置已修好」。
 
+### 4.8 使用者實際用了一晚上的三條回饋（2026-12-25，build 6）
+
+這一批不是我們自己想到的，是他拿手機在門口掃了一晚之後回報的。三條都先查證再改：
+
+**回饋 1：「最近車牌的清單的出現時間，再跟車牌被加入監控名單時間分開，因為剛才被加入監控後，
+出現的時間也跟著被變更了」**
+
+先懷疑的是 `watched_plates.created_ms` 被 UPDATE 寫壞。查他手機收回來的 `events.sqlite`
+（`devicectl copy from`，見 `DEVICE_TEST_PLAN` §10）之後，真因不在此：
+
+```
+DL-7068   9 筆目擊  09:55:34 → 21:09:13
+HDL-7068  1 筆      17:34:44      ← OCR 誤讀變體
+```
+
+`ScannerView` 在 `TabView` 裡不會被卸載，切到「紀錄／名單」分頁時掃描照樣在跑，所以同一車號
+不斷新增目擊列；舊浮水印是 `records.prefix(5)`，於是畫面上五列全是同一塊牌，而且只有「剛剛」
+這種相對時間。他按「加入監控」恰好和一次新目擊撞在同一秒，讀起來就成了「加入監控改到出現時間」。
+`PlateStore.watch` 的 `ON CONFLICT DO UPDATE` 本來就不含 `created_ms`（有 `WatchCreatedStabilityTests`
+釘住），所以那個數字根本沒動過——**是介面沒有能力把兩件事分開講**。
+
+改法（`PlateCard.recentEntries`）：同一車號**折疊成一列**，並帶兩個獨立欄位——
+`lastSeen`（`events`）與 `watchAdded`（`watched_plates.created_ms`）。渲染成兩行，而且
+**目擊那一行一定是時鐘時間**（同日到秒：`ADF-1101　23:55:10（剛剛）`），第二行另外寫
+`已監控・23:55 加入`。只顯示到分的話，他就不會發現 21:09:13 變成 21:09:55 這件事。
+
+**回饋 2：「掃描的車號如果 match 到監控車號，要直接顯示相關訊息」**
+
+真因在這裡：`notifyIfWatched` 舊版第一行是 `guard decision.shouldNotify else { return }`。
+那一筆關掉通知、或正對著它的靜默時段時，**連畫面都不畫**——名單在最該起作用的時候失靈。
+現在「在不在名單上」決定要不要顯示（含姓名／電話／備註），`decision` 只決定「要不要響」，
+不響就把原因寫在同一條上（`hitMutedReason`）。`LockToast` 也帶 `contact`，鎖定那一刻就出現。
+
+**回饋 3：「紀錄要同時有完整的照片」**
+
+`events` 只有 `image_path`（車牌裁切圖）。裁切圖答「字怎麼讀」，答不了「那台車停在哪、旁邊有誰」。
+schema **v3→v4** 新增 `events.full_image_path`，`CREATE TABLE` 與 migration 兩處都要加
+（只改 migration 的話，新開出來的資料庫沒有該欄位）。快門那條路留原始 JPEG，掃描那條路是
+`CVPixelBuffer`→JPEG（品質 0.7，實測幾十 KB 等級）；刪除紀錄與「裁剪」都要刪兩種檔。
+詳情頁新增 `GroupBox("完整畫面")`，點一下進 `FullPhotoViewer`；v4 以前的舊紀錄**老實顯示**
+「這一筆是舊版存的，只有車牌裁切圖」，不拿裁切圖冒充。
+
+**順帶修掉的兩個真 bug**（都是這一輪改動暴露的）：
+
+1. `RecordDetailView` 的完整畫面區塊寫 `event.flatMap { … }`，但該處是
+   `content(_ event: PlateEvent)`，參數把可選的 `@State event` 遮蔽掉 → 編譯錯誤。
+2. `runSimulatedSighting` 直接寫 store，沒有重讀名單快取 `watchCache`，而「加入監控時間」
+   正是從它算出來的 → 浮水印的第二行永遠不出現。
+
+**測試與實測狀態**（不是宣稱，是這一輪跑過的東西）：
+
+| 層 | 結果 |
+|---|---|
+| `WhoseCarKit`（macOS，`swift test`） | 121 tests / 26 suites 全綠（新增 `RecentTwoTimesTests`、`WatchCreatedStabilityTests`、`FullImageStoreTests`，後者用真檔案驗 v3→v4 升級） |
+| `WhoseCarTests`（iOS 模擬器 XCTest） | 32 tests / 6 suites 全綠 |
+| `WhoseCarUITests`（XCUITest） | 8 / 8 全綠 |
+
+XCUITest 這一輪踩到一個框架事實：**`Text` 上的 `accessibilityIdentifier` 查不到**
+（iOS 27.3 模擬器實測 `staticTexts["recentEntry-ADF-1101"]` 回不存在，但同一幀的 label
+明明在畫面上）；repo 裡查得到的都是 `button`／`textField`。所以查法改用 label 開頭比對，
+紅掉時才確定是 App 的問題而不是框架的。
+
+§4.7 那個「那一幀為什麼回傳直式文字條」**仍未結案**，但 build 6 起 `scan` 那行日誌已經帶
+`boxes: [{raw, plate, aspect, verdict, grammar, text, sharpness}]`（raw＝Vision 自己的文字框、
+plate＝校正後的車牌框，座標是旋轉後的緩衝區像素），下一次用 `-WhoseCarProbe` 收日誌就能直接回答。
+
 ## 5. 車牌文法規格（iOS 與伺服器都要改）
 
 現有 `plates.pattern` 為 `^[A-Z]{2,3}[0-9]{4}$`，**機車牌會被直接擋掉**。規格改為「型別表 + 位置驗證」：
