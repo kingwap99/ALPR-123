@@ -7,8 +7,6 @@ import WhoseCarKit
 final class AppSettings {
     private let defaults: UserDefaults
 
-    /// 自動入庫總開關（規格 §6.4 點 4：給不想累積紀錄的人）。
-    var autoLockEnabled: Bool { didSet { defaults.set(autoLockEnabled, forKey: "autoLock") } }
     /// 同車號冷卻秒數（§6.4 點 2，對應服務端 dedupe_seconds）。
     var cooldownSeconds: Double { didSet { defaults.set(cooldownSeconds, forKey: "cooldown") } }
     /// D-6：是否存定位。關掉之後新紀錄的 geocodeState 就是 off。
@@ -32,11 +30,10 @@ final class AppSettings {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
-            "autoLock": true, "cooldown": 30.0, "saveLocation": true,
+            "cooldown": 30.0, "saveLocation": true,
             "fastScan": true, "showAllBoxes": false, "scanFPS": 8.0,
             "retentionDays": 90, "notifyWatched": true,
         ])
-        autoLockEnabled = defaults.bool(forKey: "autoLock")
         cooldownSeconds = defaults.double(forKey: "cooldown")
         saveLocation = defaults.bool(forKey: "saveLocation")
         fastScan = defaults.bool(forKey: "fastScan")

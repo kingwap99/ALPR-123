@@ -9,6 +9,13 @@ import Foundation
 public struct WatchedPlate: Equatable, Identifiable, Sendable {
     /// Canonical form with the hyphen (`ADF-1101`); `PlateStore.watch` normalizes before storing.
     public var plate: String
+    /// Who owns the car.  Optional because a row is often created from a sighting first and
+    /// filled in later, and the list must not refuse a plate just because nobody knows the name.
+    public var name: String?
+    /// Phone number for the note left on the windshield — the reason this list exists at all for
+    /// most users ("誰的車" → 找得到人).  Stored exactly as typed, because Taiwanese numbers show up
+    /// both as `0912345678` and `0912-345-678` and reformatting one is guessing.
+    public var phone: String?
     public var note: String?
     /// Off = keep tracking sightings, just never notify.  The list is also the place a user
     /// bookmarks a plate, so removing the row would throw away the sighting filter too.
@@ -18,10 +25,15 @@ public struct WatchedPlate: Equatable, Identifiable, Sendable {
     public var quietEndMinute: Int?
     public var created: Date
 
-    public init(plate: String, note: String? = nil, notify: Bool = true,
+    public init(plate: String, name: String? = nil, phone: String? = nil, note: String? = nil,
+                notify: Bool = true,
                 quietStartMinute: Int? = nil, quietEndMinute: Int? = nil, created: Date = Date()) {
         self.plate = plate
-        self.note = note
+        self.name = Self.trimmed(name)
+        self.phone = Self.trimmed(phone)
+        // 備註走同一條規則：一整串空白和「沒有備註」在介面上、資料庫裡、匯出檔裡都不該是兩件事。
+        // 表單清空一個欄位送出來的就是空字串（或使用者多按了空白鍵），留著它會讓那列永遠刪不乾淨。
+        self.note = Self.trimmed(note)
         self.notify = notify
         self.quietStartMinute = quietStartMinute
         self.quietEndMinute = quietEndMinute
@@ -29,6 +41,15 @@ public struct WatchedPlate: Equatable, Identifiable, Sendable {
     }
 
     public var id: String { plate }
+
+    /// Empty strings become `nil` on the way in, so "cleared the field" and "never filled it in"
+    /// cannot be two different things in the UI, the store, or the export.
+    static func trimmed(_ text: String?) -> String? {
+        guard let value = text?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
 }
 
 public enum WatchPolicy {
@@ -73,7 +94,8 @@ public enum WatchPolicy {
     /// Notification copy.  Split out so a test can assert the wording, and so the app never
     /// puts an untranslated `motorcycleNew` in front of the user.
     public static func notificationText(plate: String, kind: PlateKind?, address: String?,
-                                       at date: Date, timeZone: TimeZone = .autoupdatingCurrent)
+                                       at date: Date, timeZone: TimeZone = .autoupdatingCurrent,
+                                       name: String? = nil, phone: String? = nil)
         -> (title: String, body: String) {
         let formatter = DateFormatter()
         formatter.timeZone = timeZone
@@ -81,7 +103,13 @@ public enum WatchPolicy {
         let when = formatter.string(from: date)
         let place = (address?.isEmpty == false) ? address! : "地點待補"
         let kindText = kind.map { "（\($0.label)）" } ?? ""
-        return ("看見 \(plate)", "\(kindText)\(place) · \(when)")
+        // 名單上存了聯絡人時，通知先講人是誰（D-10）：那條通知正是使用者要決定「要不要打過去」
+        // 的瞬間，姓名與電話在地點後面就等於要再點進 app 才看得到。
+        let contact = [name, phone].compactMap { $0 }.filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let body = contact.isEmpty ? "\(kindText)\(place) · \(when)"
+                                   : "\(contact) · \(kindText)\(place) · \(when)"
+        return ("看見 \(plate)", body)
     }
 }
 

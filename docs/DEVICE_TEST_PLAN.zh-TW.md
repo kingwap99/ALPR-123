@@ -59,7 +59,7 @@ xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
 | 數字 | 單位／計算方式 |
 |---|---|
 | 實際距離 | 公分，量鏡頭到車牌中心 |
-| 車牌寬度 | source-frame pixels，以及占畫面寬的百分比 |
+| 車牌寬度 | source-frame pixels，以及佔畫面寬的百分比 |
 | 清晰度 | 車牌區域的 normalized sharpness；p50、p05、最大值 |
 | 正確率 | 整牌完全一致率＝正確入庫次數／有效嘗試次數 |
 | first-fix |舉機到鎖定毫秒；每距離記 p50、p95、最大值與樣本數 |
@@ -262,13 +262,30 @@ cd ios/WhoseCarKit && swift build -c release --product feed-probe
 
 ## 8. 通知送達驗收：目前現況與重跑順序
 
-### 8.1 模擬器為何目前會跳過
+### 8.1 之前為什麼會跳過，以及現在的實際狀態
 
 - 模擬器上 `UNAuthorizationStatus` 目前處於 `notDetermined`／`denied`（依先前是否按過允許而定）。
 - `simctl privacy` 不支援 `notifications`，不能用它預先授權通知。
 - `NotificationDeliveryAuthorizedTests.requireAuthorized()` 只接受 `.authorized` 或 `.provisional`；
   其他狀態會拋 `XCTSkip`。因此**送達清單回讀測試**與 pending dedupe 測試目前都不會真的執行，
   `XCTSkip` 不是通過，也不是送達驗收完成。
+
+**2026-12-25 更新（跟著 第 1.3 節那輪全量模擬器回歸一起跑的）**：走過一次 8.2 的 UI 流程並按了「允許」之後，
+`iPhone 17` 模擬器（iOS 27.3）上的送達測試**真的執行了，不是 skip**：
+
+```
+Test Case '-[WhoseCarTests.NotificationDeliveryAuthorizedTests testDeliveredNotificationsContainTheSighting]' passed (0.046 seconds).
+Test Case '-[WhoseCarTests.NotificationDeliveryAuthorizedTests testSecondSightingReplacesTheEarlierRequest]' passed (0.015 seconds).
+```
+
+所以 8.1 前面那條「目前會跳過」只對**沒按過允許的新模擬器／砍掉重裝之後**成立。
+判定要看的仍是 raw value 與回讀到的 identifier/title，不是「它綠了」。
+
+> v0.9 之後**命中提示不再只靠系統通知**：掃描頁頂部由 App 自己畫 `WatchHitBanner`
+> （identifier `watchHitBanner`，標題與通知同一句話「看見 ADF-1101」），系統通知變成加分管道。
+> 使用者關掉通知時，`NotificationService.deliveryBlockedReason` 會把原因寫進狀態列
+> （「已存入紀錄；通知被系統關掉了…到 設定 → 通知 打開」），不能讓它靜默。
+> 這一條在真機上的前景 banner／聲音尚未驗過（§10.5）。
 
 ### 8.2 先取得權限
 
@@ -308,6 +325,22 @@ xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
 模擬器的 delivered list 只能證明系統佇列的行為；實機還要另外確認前景 banner、聲音與通知中心，
 才算完成使用者看到通知的驗收。
 
+### 8.4 橫幅是自己畫的，所以可以直接用 UI 測試驗
+
+```sh
+cd ios
+xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -derivedDataPath .build/ddsim \
+  -only-testing:WhoseCarUITests/SmokeTests/testWatchedPlateHitShowsBanner test
+```
+
+它帶 `-WhoseCarSimulateHit adf1101 -WhoseCarSimulateHitDelay 8` 啟動，等 8 秒才出現橫幅。
+**這個測試曾經長期是假的綠**：`.task` 掛在 `ProgressView`（啟動畫面）上，
+`model = started` 之後那個 view 消失、SwiftUI 就把 task 取消，`Task.sleep` 立刻拋
+`CancellationError`，於是「8 秒延遲」變成 0 秒。修法是把 `.task` 移到不會消失的 `Group` 層，
+並加 `guard model == nil else { return }`。重跑時若橫幅在 8 秒之前就出現，就是這個 bug 回來了。
+
 ## 9. KPI 對照表（真機數字尚未填入）
 
 | 項目 | §9 目標 | 本計畫的證據欄位 |
@@ -326,3 +359,79 @@ xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
 
 > 目前所有真機 KPI 欄位都仍是待填；既有 Kit／模擬器測試只能作為回歸參考。
 
+
+## 10. Runbook：用使用者自己的手機截圖驗「框畫在哪裡」（2026-12-25）
+
+這一節是 §4.7「文字框的比例怪怪的、位置要放哪」的**可重跑流程**。它不需要 Xcode，
+也不需要把 App 改成除錯版；任何一張手機掃描頁截圖都能當輸入。
+
+### 10.1 把手機上的截圖抓到 Mac
+
+iPhone 用線連 Mac（僅無線配對時 `pymobiledevice3` 會回報 usbmux no device），先確認識別碼：
+
+```sh
+export PYMOBILEDEVICE3_UDID=00008110-001845A81E3A201E
+pymobiledevice3 apps list >/dev/null 2>&1 && echo usb ok
+pymobiledevice3 afc ls /DCIM | tail              # 通常資料夾是 108APPLE
+pymobiledevice3 afc ls /DCIM/108APPLE | grep PNG
+mkdir -p /tmp/wc_shots
+pymobiledevice3 afc pull /DCIM/108APPLE/IMG_8339.PNG /tmp/wc_shots/
+```
+
+**注意 iOS 的重新命名**：從手機「分享／儲存到檔案」匯出的檔案會變成 `IMG_8339(1).PNG`，
+那個 `(1)` 只是避免覆蓋的後綴，**內容與 DCIM 裡的 `IMG_8339.PNG` 是同一張**。
+所以比對時用大小與解析度（本 App 的截圖是 1170×2532）認檔，不要用檔名。
+
+### 10.2 量「畫出來的框」而不是看感覺
+
+`tools/measure_overlay_boxes.py` 對 `.yellow/.green/.orange` 三個系統色做色彩閾值＋4 連通區，
+輸出每個框的 `(x, y, w, h)` 與長寬比：
+
+```sh
+tools/venv/bin/python tools/measure_overlay_boxes.py /tmp/wc_shots/IMG_833{8,9,40}.PNG
+```
+
+判定標準是死的：台灣汽車牌 30cm×12.7cm ＝ **2.37:1**。量出來若是 **0.2–0.3**，
+代表框是直式文字條（不是車牌）；若是 1.9–2.4，代表框的形狀對了。
+
+### 10.3 量「車牌真正在哪裡」，跟框對照
+
+同一張截圖丟 Kit 的 `shot-ocr`（`swift run shot-ocr <png>`），它回傳 OCR 字串與 rect。
+比對兩件事，不要混在一起講：
+
+- **比例**：框的 w/h 對 2.37。
+- **位置**：框中心減車牌中心的像素差。
+
+本輪實測（`IMG_8339.PNG`，1170×2532）：車牌 `DL-7068` rect=(426,918) 190×92；
+黃框 (87,1084) 150×568，中心差 **(−359, +406) px**，標註被折成 `DL`／`7068` 兩行。
+「字讀對、框畫在別處」就是這樣被抓出來的。
+
+若要從截圖反推相機座標（疊層是 aspect-fill 縮放的），腳本有對應旗標：
+`--frame WxH`（相機幀尺寸）、`--view-px W x H`（取景層邏輯點）、`--scale`、`--offset-px X Y`。
+先前就是靠這組反推發現 `OverlayBoxesView` 的 `GeometryReader` 少了 `.ignoresSafeArea()`，
+量到 390×760 而取景層是 390×844，框整體偏小 **7.8%** 並下移一個導航列。
+
+### 10.4 新疊層（build 5）之後要再驗的兩件事
+
+1. **框高度封頂**：`BoxCalibration.plateRect(from:)` 之後，任何框的 h 都不得超過 `w / 2.37`。
+   驗法：開「顯示所有文字框」截圖 → 10.2 那串應該一筆都不剩（因為它畫的是 Vision 原始框），
+   關掉之後剩下的框長寬比要落在 1.9–2.4。
+2. **標註位置**：標註必須在框上方且左緣對齊、單行不折；車牌貼畫面上緣時翻到框下方。
+   驗法：把車牌對到畫面最上方截一張，確認 `DL-7068` 這行字沒有壓在牌面上。
+
+### 10.5 「那一幀為什麼回傳直式文字條」——仍未結案
+
+截圖只能證明結果，證不了原因。要結案必須讓手機自己講：裝 build 5 →
+
+```sh
+xcrun devicectl device process launch --terminate-existing \
+  --device 00008110-001845A81E3A201E com.kingwap99.whosecar -- -WhoseCarProbe
+# 對著車牌掃約 40 秒，回 Mac：
+xcrun devicectl device copy from --device 00008110-001845A81E3A201E \
+  --domain-type appDataContainer --domain-identifier com.kingwap99.whosecar \
+  "Library/Application Support/WhoseCar/probe/diagnostics/run.jsonl" /tmp/wc_probe/
+```
+
+日誌裡查 `boxes` / `candidates` / `rejected`，看該幀的 raw rect 與 `badAspect` 拒因。
+**在此之前不可對外宣稱「框的位置已修好」**；目前只能說三個可反推的成因（疊層尺寸、
+高度標定、標註折行）已修並有測試釘住。

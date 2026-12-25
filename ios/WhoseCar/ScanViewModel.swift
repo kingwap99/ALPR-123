@@ -71,7 +71,12 @@ final class ScanViewModel {
 
     struct OverlayBox: Identifiable, Equatable {
         let id = UUID()
+        /// The calibrated **plate** rectangle — what the box looks like when the read is trusted.
         var rect: CGRect
+        /// The engine's own text-line box, before calibration.  「顯示所有文字框」draws this for
+        /// rejected candidates: while debugging "why didn't that box cover the plate", drawing our
+        /// own expansion twice on top of the reader's error just hides the error.
+        var rawRect: CGRect = .zero
         /// Focus measured inside `rect`; the gate value, not decoration.
         var sharpness: Double = 0
         /// Legible but judged too far away.  Shown even with the debug overlay off, because
@@ -87,6 +92,23 @@ final class ScanViewModel {
         var confidence: Double
         var revocableUntil: Date
     }
+
+    /// 名單命中時**畫面自己講的那一條**（規格 §8.3）。
+    ///
+    /// 系統橫幅不能是唯一的一條路：它的權限在系統那邊、App 改不了，而且模擬器根本不會把
+    /// 橫幅渲染出來（同一次跑裡 `testDeliveredNotificationsContainTheSighting` 是 passed，
+    /// 也就是系統確實收了那一條，UI 卻空著）。掃描當下手機就在手上，畫面自己講才算數。
+    /// 標題沿用 `WatchPolicy.notificationText`，所以畫面和通知講的是同一句話，不會兩邊對不起來。
+    struct WatchHit: Equatable {
+        var plate: String
+        var title: String
+        var body: String
+        var name: String?
+        var phone: String?
+    }
+
+    private(set) var watchHit: WatchHit?
+    private var watchHitTimer: Task<Void, Never>?
 
     // MARK: collaborators
 
@@ -148,7 +170,9 @@ final class ScanViewModel {
             "kind": "boot",
             "engine": engineName,
             "level": settings.fastScan ? "fast" : "accurate",
-            "autoLock": settings.autoLockEnabled,
+            // 開關已經拿掉（D-11：這支手機就是用來累積車號紀錄的），但這個欄位留著，
+            // 否則一個月後翻這份檔案會看不出哪幾筆是哪個行為存的。
+            "autostore": true,
             "scanFPS": settings.scanFPS,
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "probe": probe == nil ? "off" : (probe?.source.rawValue ?? "?"),
@@ -277,6 +301,48 @@ final class ScanViewModel {
         return min(max(0, value), 60)
     }
 
+    /// `-WhoseCarSeedRecord ADF1101` — 只存一筆紀錄，**不**進名單。
+    ///
+    /// 「點陌生車號要先問要不要監控」（D-10）在模擬器上沒有別的觸發方式：真實路徑要相機，而
+    /// `-WhoseCarSimulateHit` 會順手把車號加進名單，剛好是這條路徑的反面。所以補一個只入庫的鉤子，
+    /// 讓 UI 測試能按到那一列。測試專用；沒有這個參數時什麼都不跑。
+    static let seedRecordArgument = "-WhoseCarSeedRecord"
+
+    static var seededRecordPlate: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: seedRecordArgument),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// `-WhoseCarWipeData` — 啟動前先把本機資料庫與裁切圖清乾淨，**只給 UI 測試用**。
+    ///
+    /// 為什麼需要：XCUITest 是重啟 App，不是重裝，容器會一路累積。實測（2026-12-25 的 UI 診斷
+    /// 輸出）到第三輪時「最近幾筆」同時出現 `MQB-9003 剛剛`、`19 分鐘前`、`36 分鐘前` 三筆，
+    /// 於是「點那一列」變成 *Multiple matching elements* — 紅的是殘留資料，不是 App。
+    /// 沒有這個參數時什麼都不刪，正常啟動永遠不會動到使用者的紀錄。
+    static let wipeDataArgument = "-WhoseCarWipeData"
+
+    static var wipeDataRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains(wipeDataArgument)
+    }
+
+    /// 存一筆「名單上沒有」的紀錄，走的是和掃描一樣寫進 SQLite 的那條路。
+    func runSeededSighting(rawPlate: String) async {
+        guard let plate = PlateGrammar.canonical(rawPlate) else {
+            statusMessage = "模擬車號不可用：\(rawPlate)"
+            return
+        }
+        let event = PlateEvent(timestamp: Date(), plate: plate, plateRaw: rawPlate,
+                               kind: PlateGrammar.layout(of: plate), confidenceFused: 0.82,
+                               engine: "seeded")
+        guard (try? await store.insert(event)) != nil else {
+            statusMessage = "模擬入庫失敗"
+            return
+        }
+        await reloadRecords()
+    }
+
     /// Put one sighting through the real path: make sure the plate is on the list, store the
     /// record, reload the lists, then take the same `notifyIfWatched` step a camera frame takes.
     /// It deliberately does not fake the notification — it calls the same `NotificationService`
@@ -402,10 +468,13 @@ final class ScanViewModel {
             // legible plate sits in frame (measured on the 110px fixture).
             let tooFar = reading.isAccepted && { if case .tooSmall = verdict { return true }; return false }()
             if tooFar { tooFarInView = true }
-            boxes.append(OverlayBox(rect: plateBox, sharpness: sharpness, tooFar: tooFar,
+            boxes.append(OverlayBox(rect: plateBox, rawRect: item.candidate.box,
+                                    sharpness: sharpness, tooFar: tooFar,
                                     label: accepted || tooFar ? (reading.plate ?? reading.normalized) : candidate.text,
                                     accepted: accepted))
-            guard accepted, settings.autoLockEnabled else { continue }
+            // 過閘門就入庫，不再有「自動入庫」開關（D-11）。這支手機的用途就是把手機看到的車號
+            // 記下來，開關只會讓人在隔天找不到紀錄時先懷疑 app。
+            guard accepted else { continue }
 
             let evidence = FrameEvidence(
                 timestamp: now,
@@ -639,6 +708,11 @@ final class ScanViewModel {
         (try? await store.watched()) ?? []
     }
 
+    /// 某一塊牌在名單上的那一筆（含聯絡人）。詳情頁要顯示「這塊牌已經登記了誰」。
+    func watchedEntry(plate: String) async -> WatchedPlate? {
+        try? await store.watched(plate: plate)
+    }
+
     /// Notification permission, read for the settings/list screens.  The app never blocks on
     /// this: a denied permission means the record still exists, it just does not ring.
     var notificationStatusText: String { NotificationService.statusText }
@@ -652,11 +726,38 @@ final class ScanViewModel {
     }
 
     /// 加入／更新監控名單。車號不合法時回傳給使用者看的話。
-    func watch(plate: String, note: String? = nil, notify: Bool = true,
-               quiet: (Int, Int)? = nil) async -> String? {
+    ///
+    /// `name`／`phone`／`note` 傳 `nil` 是「這次不改這個欄位」，不是「清空」。名單上那些小開關
+    /// （通知、靜默時段）每按一次都走這裡，把它們寫成全覆蓋會讓「關掉通知」順手把住戶姓名和
+    /// 電話刪掉 —— 而聯絡人才是這張名單對這支手機最有用的部分。要清空請傳空字串。
+    func watch(plate: String, name: String? = nil, phone: String? = nil, note: String? = nil,
+               notify: Bool = true, quiet: (Int, Int)? = nil) async -> String? {
         do {
-            _ = try await store.watch(WatchedPlate(plate: plate, note: note, notify: notify,
-                                                   quietStartMinute: quiet?.0, quietEndMinute: quiet?.1))
+            let stored = try await store.watched(plate: plate)
+            _ = try await store.watch(WatchedPlate(
+                plate: plate,
+                name: name ?? stored?.name,
+                phone: phone ?? stored?.phone,
+                note: note ?? stored?.note,
+                notify: notify,
+                quietStartMinute: quiet?.0, quietEndMinute: quiet?.1))
+            return nil
+        } catch StoreError.invalidPlate(let bad) {
+            return "「\(bad)」不是可監控的車號格式"
+        } catch {
+            return "寫入名單失敗：\(error.localizedDescription)"
+        }
+    }
+
+    /// 表單專用的全寫路徑：三個欄位照使用者當下看到的存，留空就是清空。
+    /// 通知開關與靜默時段沿用名單上已有的設定，改聯絡人不該把那些一起重置。
+    func saveWatch(plate: String, name: String, phone: String, note: String) async -> String? {
+        do {
+            let stored = try await store.watched(plate: plate)
+            _ = try await store.watch(WatchedPlate(plate: plate, name: name, phone: phone,
+                                                   note: note, notify: stored?.notify ?? true,
+                                                   quietStartMinute: stored?.quietStartMinute,
+                                                   quietEndMinute: stored?.quietEndMinute))
             return nil
         } catch StoreError.invalidPlate(let bad) {
             return "「\(bad)」不是可監控的車號格式"
@@ -717,12 +818,37 @@ final class ScanViewModel {
         guard decision.shouldNotify else { return }
         let row = (try? await store.event(id: id)) ?? PlateEvent(timestamp: Date(), plate: plate,
                                                                  plateRaw: plate, engine: engineName)
+        let entry = try? await store.watched(plate: plate)
         let text = WatchPolicy.notificationText(plate: plate, kind: kind, address: row.address,
-                                               at: Date())
+                                               at: Date(), name: entry?.name, phone: entry?.phone)
+        // 畫面上那一條先講（§8.3）：它不靠任何權限，所以它一定要出現。
+        presentWatchHit(WatchHit(plate: plate, title: text.title, body: text.body,
+                                 name: entry?.name, phone: entry?.phone))
         await NotificationService.deliver(title: text.title, body: text.body, identifier: plate)
+        // 送出去不等於看得見。權限被系統關掉時 `add()` 會成功、通知卻永遠不會出現，
+        // 使用者手上就只剩「我掃到了卻沒反應」這一種感覺 —— 所以這句話在這裡講，不是等他去設定頁。
+        if let blocked = NotificationService.deliveryBlockedReason {
+            statusMessage = "已存入紀錄；\(blocked)"
+        }
         // A second, harder buzz: the list is exactly the plates the user cares about, and at a
         // doorway the phone is usually in a pocket, not on screen.
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 1.0)
+    }
+
+    /// 顯示命中那一條，`seconds` 秒後自己收起來（掃到下一輛車不該被上一條佔著畫面）。
+    /// 時間做成參數是因為 UI 測試要能在它消失之前抓得到畫面：真機 6 秒是禮貌，測試要的是確定性。
+    @discardableResult
+    func presentWatchHit(_ hit: WatchHit, seconds: Double = 6) -> WatchHit {
+        watchHitTimer?.cancel()
+        watchHit = hit
+        diagnostics?.write(["kind": "watch_hit", "plate": hit.plate,
+                            "contact": hit.name != nil || hit.phone != nil])
+        watchHitTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.2, seconds) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.watchHit = nil
+        }
+        return hit
     }
 
     /// Delete one record and its reference crop (used by the list's swipe-to-delete).
@@ -916,5 +1042,27 @@ enum StoreLocation {
             .appendingPathComponent("WhoseCar", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return try PlateStore(path: base.appendingPathComponent("events.sqlite").path)
+    }
+
+    /// 啟動前清空整個 App 自己的 Application Support/WhoseCar（資料庫、裁切圖、診斷檔）。
+    /// 只在 `-WhoseCarWipeData` 時被叫（見 `ScanViewModel.wipeDataArgument`），刪的是 App 沙盒裡
+    /// 自己那一個子目錄，不是 Documents、也不是別支 App 的東西。
+    /// 回傳「實際刪掉了多少個檔案」：測試要看得見它有沒有生效，靜默成功和沒做是同一張臉。
+    @discardableResult
+    static func wipeForUITests() -> Int {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("WhoseCar", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+        guard !names.isEmpty else { return 0 }
+        var removed = 0
+        for name in names where FileManager.default.fileExists(atPath: base.appendingPathComponent(name).path) {
+            do {
+                try FileManager.default.removeItem(at: base.appendingPathComponent(name))
+                removed += 1
+            } catch {
+                NSLog("wipe failed for \(name): \(error.localizedDescription)")
+            }
+        }
+        return removed
     }
 }

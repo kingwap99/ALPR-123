@@ -3,6 +3,10 @@
 // The page prints *why* a plate would not ring (WatchDecision.Reason).  A quiet window that
 // swallows a notification with no explanation is indistinguishable from a broken app, and the
 // user cannot tell whether to trust the feature.
+//
+// Every row also carries 姓名／電話 (D-10).  A watch list that ends at a phone number you have to
+// remember is a list people stop using, so the contact sits on the row — visible without opening
+// anything — and the number is a real `tel:` link.
 import SwiftUI
 import WhoseCarKit
 
@@ -37,7 +41,8 @@ struct WatchedView: View {
                 } header: {
                     Text("加入監控")
                 } footer: {
-                    Text("命中時發本地通知；汽車 ABC-1234／AB-1234、機車 1234-ABC／A12-3456 都可以。\n\(status)")
+                    Text("命中時發本地通知；汽車 ABC-1234／AB-1234、機車 1234-ABC／A12-3456 都可以。"
+                         + "姓名與電話加在每一列上，方便連繫。\n\(status)")
                         .font(.caption)
                 }
 
@@ -98,6 +103,7 @@ struct WatchedView: View {
         @State private var decision: WatchDecision?
         // `DatePicker` with `.hourAndMinute` binds to `Date`, not to minutes, so the row keeps
         // `Date` and converts at the two edges.  Minutes are what the kit and SQLite store.
+        @State private var editor = false
         @State private var showQuiet = false
         @State private var start = WatchedView.date(minutes: 23 * 60)
         @State private var end = WatchedView.date(minutes: 7 * 60)
@@ -113,6 +119,7 @@ struct WatchedView: View {
                     Toggle("通知", isOn: notifyBinding)
                         .labelsHidden()
                 }
+                contactLine
                 Toggle("靜默時段", isOn: $showQuiet)
                     .onChange(of: showQuiet) { _, on in commit(quiet: on) }
                 if showQuiet {
@@ -142,6 +149,36 @@ struct WatchedView: View {
             }
         }
 
+        /// 聯絡人那一列。姓名與電話**直接顯示**，不用點進去：這張名單的使用場景是站在車位前
+        /// 當場要看、要撥，不是回家慢慢翻。
+        @ViewBuilder private var contactLine: some View {
+            HStack(spacing: 8) {
+                Button { editor = true } label: {
+                    Label(summary, systemImage: entry.name == nil && entry.phone == nil
+                          ? "person.crop.circle.badge.plus" : "person.crop.circle")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("contactEditor")
+                Spacer()
+                if let phone = entry.phone {
+                    PhoneLink(phone: phone).font(.callout)
+                }
+            }
+            .sheet(isPresented: $editor) {
+                WatchPlateSheet(plate: entry.plate, existing: entry, model: model,
+                                onChange: { Task { await changed() } })
+            }
+        }
+
+        /// 沒有聯絡人時要把「可以加」講出來，否則那個按鈕看起來像一列壞掉的空白。
+        private var summary: String {
+            var parts: [String] = []
+            if let name = entry.name { parts.append(name) }
+            if let phone = entry.phone { parts.append(phone) }
+            return parts.isEmpty ? "加姓名／電話" : parts.joined(separator: "　")
+        }
+
         private var notifyBinding: Binding<Bool> {
             Binding(get: { entry.notify }, set: { value in
                 Task {
@@ -159,6 +196,8 @@ struct WatchedView: View {
 
         private func commit(quiet: Bool) {
             Task {
+                // 姓名/電話這裡不傳＝「維持原值」（見 `ScanViewModel.watch`）。靜默時段的開關
+                // 不該把住戶資料一起抹掉。
                 _ = await model.watch(plate: entry.plate, note: entry.note, notify: entry.notify,
                                       quiet: quiet ? quietWindow : nil)
                 await changed()

@@ -24,7 +24,8 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("掃描") {
-                    Toggle("自動入庫", isOn: setting(\.autoLockEnabled))
+                    // 「自動入庫」開關拿掉了（D-11）：這支手機的用途就是把看到的車號記下來，
+                    // 留一個開關只會讓人在隔天找不到紀錄時先懷疑 app 有沒有壞。
                     Toggle("掃描用 .fast OCR", isOn: setting(\.fastScan))
                         .onChange(of: model.settings.fastScan) { _, _ in model.applyEnginePreference() }
                     Toggle("顯示所有文字框", isOn: setting(\.showAllBoxes))

@@ -101,9 +101,11 @@ public actor PlateStore {
     public let path: String
 
     /// v2 adds `events.starred` and the `watched_plates` table (§8.1 / §8.3).
+    /// v3 adds `watched_plates.name` and `.phone`: a watched plate is only useful if the user can
+    /// reach the owner, and a sighting list they have to memorize names for is not one they keep.
     /// Bump together with a step in `migrate`: an existing database is upgraded in place and
     /// never rebuilt, because this file is the user's only copy of their sightings (D-5).
-    static let schemaVersion = 2
+    static let schemaVersion = 3
 
     /// Every read names its columns.  `ALTER TABLE ADD COLUMN` appends to the end of an
     /// existing table, so `SELECT *` would mean different column indexes on a fresh database
@@ -171,6 +173,8 @@ public actor PlateStore {
         CREATE TABLE IF NOT EXISTS watched_plates(
           plate TEXT PRIMARY KEY,
           note TEXT,
+          name TEXT,
+          phone TEXT,
           notify INTEGER NOT NULL DEFAULT 1,
           quiet_start_minute INTEGER,
           quiet_end_minute INTEGER,
@@ -186,11 +190,18 @@ public actor PlateStore {
             guard found <= Self.schemaVersion else {
                 throw StoreError.migrationFailed("database is newer than this build (\(v ?? "?"))")
             }
-            // The upgrade is column-level: a v1 database already has every table this build
-            // reads, it is only missing `starred`.
+            // Column-level upgrades only.  A v1 database has every table this build reads, it is
+            // only missing `starred`; a v2 database is missing the two contact columns.  Both use
+            // `ADD COLUMN`, which appends — hence why every read names its columns.
             if found < 2 {
                 try Self.addColumnIfMissing(handle, table: "events", column: "starred",
                                             declaration: "INTEGER NOT NULL DEFAULT 0")
+            }
+            if found < 3 {
+                try Self.addColumnIfMissing(handle, table: "watched_plates", column: "name",
+                                            declaration: "TEXT")
+                try Self.addColumnIfMissing(handle, table: "watched_plates", column: "phone",
+                                            declaration: "TEXT")
             }
             try Self.setMeta(handle, "schema_version", String(Self.schemaVersion))
         }
@@ -390,30 +401,37 @@ public actor PlateStore {
         var entry = plate
         entry.plate = canonical
         let sql = """
-        INSERT INTO watched_plates(plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms)
-        VALUES(?,?,?,?,?,?)
-        ON CONFLICT(plate) DO UPDATE SET note=excluded.note, notify=excluded.notify,
+        INSERT INTO watched_plates(plate, note, name, phone, notify,
+                                   quiet_start_minute, quiet_end_minute, created_ms)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(plate) DO UPDATE SET note=excluded.note, name=excluded.name,
+               phone=excluded.phone, notify=excluded.notify,
                quiet_start_minute=excluded.quiet_start_minute, quiet_end_minute=excluded.quiet_end_minute;
         """
         let stmt = try Self.prepare(db, sql)
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, canonical, -1, Self.transient)
         Self.bind(entry.note, at: 2, stmt)
-        sqlite3_bind_int(stmt, 3, entry.notify ? 1 : 0)
-        if let start = entry.quietStartMinute { sqlite3_bind_int(stmt, 4, Int32(start)) }
-        else { sqlite3_bind_null(stmt, 4) }
-        if let end = entry.quietEndMinute { sqlite3_bind_int(stmt, 5, Int32(end)) }
-        else { sqlite3_bind_null(stmt, 5) }
-        sqlite3_bind_int64(stmt, 6, Int64(entry.created.timeIntervalSince1970 * 1000))
+        Self.bind(entry.name, at: 3, stmt)
+        Self.bind(entry.phone, at: 4, stmt)
+        sqlite3_bind_int(stmt, 5, entry.notify ? 1 : 0)
+        if let start = entry.quietStartMinute { sqlite3_bind_int(stmt, 6, Int32(start)) }
+        else { sqlite3_bind_null(stmt, 6) }
+        if let end = entry.quietEndMinute { sqlite3_bind_int(stmt, 7, Int32(end)) }
+        else { sqlite3_bind_null(stmt, 7) }
+        sqlite3_bind_int64(stmt, 8, Int64(entry.created.timeIntervalSince1970 * 1000))
         let code = sqlite3_step(stmt)
         guard code == SQLITE_DONE else { throw StoreError.stepFailed(code: code, sql: sql) }
         return entry
     }
 
     public func watched() throws -> [WatchedPlate] {
+        // `created_ms DESC` 加上車號當第二位：毫秒分辨率下，同一毫秒加進兩筆（連點兩次加入、
+        // 或從備份還原）之前會在同一個畫面的兩次刷新之間交換順序 —— 名單在手指底下自己重排，
+        // 比任何一個特定順序都糟。
         let sql = """
-        SELECT plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms
-        FROM watched_plates ORDER BY created_ms DESC;
+        SELECT plate, note, name, phone, notify, quiet_start_minute, quiet_end_minute, created_ms
+        FROM watched_plates ORDER BY created_ms DESC, plate ASC;
         """
         return try Self.watchedRows(try Self.prepare(db, sql))
     }
@@ -423,7 +441,7 @@ public actor PlateStore {
     public func watched(plate: String) throws -> WatchedPlate? {
         guard let canonical = PlateGrammar.canonical(plate) else { return nil }
         let sql = """
-        SELECT plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms
+        SELECT plate, note, name, phone, notify, quiet_start_minute, quiet_end_minute, created_ms
         FROM watched_plates WHERE plate=?;
         """
         let stmt = try Self.prepare(db, sql)
@@ -448,11 +466,13 @@ public actor PlateStore {
         while sqlite3_step(stmt) == SQLITE_ROW {
             out.append(WatchedPlate(
                 plate: text(stmt, 0) ?? "",
+                name: text(stmt, 2),
+                phone: text(stmt, 3),
                 note: text(stmt, 1),
-                notify: sqlite3_column_int(stmt, 2) != 0,
-                quietStartMinute: Self.int(stmt, 3),
-                quietEndMinute: Self.int(stmt, 4),
-                created: Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 5)) / 1000)))
+                notify: sqlite3_column_int(stmt, 4) != 0,
+                quietStartMinute: Self.int(stmt, 5),
+                quietEndMinute: Self.int(stmt, 6),
+                created: Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 7)) / 1000)))
         }
         return out
     }

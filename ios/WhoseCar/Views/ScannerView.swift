@@ -20,12 +20,25 @@ struct ScannerView: View {
                 CameraPreview(session: model.camera.session)
                     .ignoresSafeArea()
 
-                OverlayBoxesView(boxes: model.overlayBoxes, frameSize: model.frameSize)
+                // 疊層要和取景層量到同一個尺寸：少了 `.ignoresSafeArea()`，GeometryReader 量的
+                // 是導航列以下那塊（390x760 對上取景層的 390x844），aspect-fill 的比例就差了
+                // 1.078 倍，於是每一個框都比車牌小一成、還整個往下滑一個導航列的高度。
+                // 這是使用者截圖裡那個「框沒框到車牌」的一半原因（WhoseCarKit 的
+                // `ViewportMapping` 測試把數字固定住）。
+                OverlayBoxesView(boxes: model.overlayBoxes, frameSize: model.frameSize,
+                                 debugRawBoxes: model.settings.showAllBoxes)
+                    .ignoresSafeArea()
                     .allowsHitTesting(false)
 
                 VStack {
                     PhaseChip(phase: model.phase, sharpness: model.lastSharpness)
                         .padding(.top, 8)
+                    // 名單命中：畫面自己講（§8.3）。放最上面是因為掃描時眼睛在取景框中間，
+                    // 這一條既不會被手擋住，也不會蓋住正在對準的車牌。
+                    if let hit = model.watchHit {
+                        WatchHitBanner(hit: hit)
+                            .padding(.horizontal, 12)
+                    }
                     // §8.1「最近 5 筆」：讓人在按快門前後都看得到剛存了什麼，
                     // 不用跳到紀錄頁再跳回來（那是會讓人不願用這個功能的那種摩擦）。
                     RecentWatermark(lines: model.recentWatermark())
@@ -58,7 +71,6 @@ struct ScannerView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Toggle("自動入庫", isOn: setting(\.autoLockEnabled))
                         Toggle("顯示所有文字框", isOn: setting(\.showAllBoxes))
                         Toggle("掃描用 .fast", isOn: setting(\.fastScan))
                             .onChange(of: model.settings.fastScan) { _, _ in model.applyEnginePreference() }
@@ -127,33 +139,118 @@ struct RecentWatermark: View {
     }
 }
 
+/// 名單命中時畫面自己講的那一條（§8.3、D-10）。
+///
+/// 為什麼不是只靠系統橫幅：那個權限在系統那邊、App 改不了，而被拒絕時 `add()` 還是會成功，
+/// 於是用戶看到的是「掃到了但沒反應」——使用者的回饋裡就回報成「完全無法偵測到車牌」。
+/// 這一條不靠任何權限，所以它一定要出現；有聯絡人時順手把「打給他」也放上來，
+/// 因為那正是「誰的車」這支 App 的最後一步。
+struct WatchHitBanner: View {
+    let hit: ScanViewModel.WatchHit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "bell.badge.fill")
+                Text(hit.title).font(.headline.monospaced())
+            }
+            Text(hit.body)
+                .font(.caption).opacity(0.92)
+                .fixedSize(horizontal: false, vertical: true)
+            if let phone = hit.phone, !phone.isEmpty {
+                HStack(spacing: 8) {
+                    if let name = hit.name, !name.isEmpty {
+                        Text(name).font(.caption)
+                    }
+                    PhoneLink(phone: phone).font(.caption.bold())
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("watchHitBanner")
+    }
+}
+
 struct OverlayBoxesView: View {
     let boxes: [ScanViewModel.OverlayBox]
     /// Pixel size of the sample buffer the boxes came from.  Hardcoding 1280x720 silently
     /// misplaces every box the moment the session picks another size (and it made the boxes
     /// look ~2% off even at 720p, because the old constant said 1264).
     var frameSize: CGSize = CGSize(width: 1280, height: 720)
+    /// 「顯示所有文字框」：被拒絕的候選畫 Vision 原始的文字框，不畫放大後的車牌框。
+    /// 除錯時要看到的是「引擎實際讀了哪一條線」，我們的校正不該混進那個畫面裡。
+    var debugRawBoxes: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
-            // The preview layer is aspect-fill, so overlay coordinates need the same crop.
-            let size = max(frameSize.width, 1)
-            let height = max(frameSize.height, 1)
-            let scale = max(proxy.size.width / size, proxy.size.height / height)
-            let offsetX = (proxy.size.width - size * scale) / 2
-            let offsetY = (proxy.size.height - height * scale) / 2
+            // The preview layer is aspect-fill; `ViewportMapping` is the same math, in one place,
+            // with the measured safe-area bug turned into a test.
+            let map = ViewportMapping.aspectFill(frameSize: frameSize, into: proxy.size)
             ForEach(boxes) { box in
-                Rectangle()
-                    .border(box.accepted ? .green : .yellow, width: 2)
-                    .overlay(alignment: .topLeading) {
-                        Text(box.label)
-                            .font(.caption2.monospaced()).foregroundStyle(.white)
-                            .padding(2).background(.black.opacity(0.6))
-                    }
-                    .frame(width: max(20, box.rect.width * scale), height: max(12, box.rect.height * scale))
-                    .position(x: offsetX + (box.rect.minX + box.rect.width / 2) * scale,
-                              y: offsetY + (box.rect.minY + box.rect.height / 2) * scale)
+                BoxView(box: box,
+                        rect: map.project(debugRawBoxes && !(box.accepted || box.tooFar)
+                                          ? box.rawRect : box.rect))
             }
+        }
+    }
+
+    /// One candidate: the rectangle, and its label **outside** the box.
+    ///
+    /// The label used to sit inside at the top-left corner, so any box narrower than the text
+    /// wrapped it — `DL-7068` became two lines, and the user read that as a broken frame
+    /// ("文字框的比例怪怪的", 2026-12-25 截圖). Above the plate is where it goes now: it names the
+    /// box it touches, and it never covers the plate being aimed at. When the plate is against
+    /// the top of the view, it flips below.
+    private struct BoxView: View {
+        let box: ScanViewModel.OverlayBox
+        let rect: CGRect
+
+        var body: some View {
+            // The label goes outside the box, on whichever side has room (see the comment above).
+            // `alignmentGuide` is what moves it fully clear of the border: without it the label's
+            // own top edge is aligned to the box, i.e. it would still sit on top of the plate.
+            Group {
+                switch OverlayLabel.edge(for: rect, labelHeight: OverlayLabel.labelHeight) {
+                case .above:
+                    outline.overlay(alignment: .topLeading) {
+                        label.alignmentGuide(.top) { $0[.bottom] }
+                    }
+                case .below:
+                    outline.overlay(alignment: .bottomLeading) {
+                        label.alignmentGuide(.bottom) { $0[.top] }
+                    }
+                }
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+            .accessibilityHidden(true)
+        }
+
+        /// Accepted reads get a heavier line: on a moving phone that is the only "this one counted"
+        /// signal before the toast appears.
+        private var tint: Color {
+            if box.accepted { return .green }
+            return box.tooFar ? .orange : .yellow
+        }
+
+        private var outline: some View {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .strokeBorder(tint, lineWidth: box.accepted ? 3 : 1.5)
+        }
+
+        /// `fixedSize` is the no-wrap half of the fix: without it the label is proposed the box's
+        /// own width, so a narrow box truncates a correct read to `DL-…`.
+        private var label: some View {
+            Text(OverlayLabel.text(box.label))
+                .font(.caption2.monospaced())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(tint.opacity(box.accepted ? 0.95 : 0.7),
+                            in: RoundedRectangle(cornerRadius: 4))
+                .fixedSize()
         }
     }
 }

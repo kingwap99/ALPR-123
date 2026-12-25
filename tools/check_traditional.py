@@ -9,11 +9,18 @@ converter instead and reports whatever it had to change.
 Whitelisted below are characters where OpenCC's traditional output is *not* what this project
 wants.  `台` is the Taiwan standard (not `臺`), `干擾` really is written with `干`, and `才/吃/
 群/表/核/游/只` are standard traditional forms whose variants (`纔喫羣錶覈遊隻`) OpenCC prefers.
+`里` stays because the watch list stores real names — `陳里長` is a surname-plus-title and the
+converter wants to turn it into `陳裏長`, which is simply a different (and wrong) word.
 Those are documented decisions, not holes in the check: every other difference is a finding.
 
 Scope is the iOS deliverable — `ios/**` plus the app spec.  The ALPR-123 gateway's own Chinese
 docs are reported as information only, because this app must not quietly rewrite another
 implementation's files.
+
+Untracked files count too.  A file that has not been `git add`ed yet is precisely where a
+simplified character was just typed, so `ls-files` alone would have skipped the newest risk.
+Only untracked paths under the strict scope are read, so a scratch directory elsewhere in the
+checkout cannot drown the report.
 
     tools/venv/bin/python tools/check_traditional.py          # exit 1 on findings
     tools/venv/bin/python tools/check_traditional.py --all     # include the gateway docs
@@ -26,18 +33,30 @@ import sys
 
 from opencc import OpenCC
 
-# Characters OpenCC "corrects" into variants we deliberately do not use.
-WHITELIST = set("台才吃群表干核游只")
+# Characters OpenCC "corrects" into variants we deliberately do not use.  `里` is the one in
+# 里長/village chief: names on the watch list must not be rewritten (`陳里長` → `陳裏長`).
+WHITELIST = set("台才吃群表干核游只里")
 
 STRICT_ROOTS = ("ios",)
-STRICT_FILES = ["docs/IOS_APP_SPEC.zh-TW.md"]
+# The spec plus the two documents that describe *this* app's behaviour on a real phone.  They
+# are quoted verbatim during device triage, so a wrong character there becomes a wrong instruction.
+STRICT_FILES = ["docs/IOS_APP_SPEC.zh-TW.md",
+                "docs/DEVICE_TEST_PLAN.zh-TW.md",
+                "docs/APP_STORE_SUBMISSION.zh-TW.md"]
 INFO_ROOTS = ("docs", "custom_components", "dashboard.html", "README.md")
 SUFFIXES = {".swift", ".md", ".yml", ".yaml", ".py", ".json", ".plist", ".html"}
 
 
 def tracked_files() -> list[str]:
-    out = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True)
+    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+                         capture_output=True, text=True, check=True)
     return [line for line in out.stdout.splitlines() if line]
+
+
+def cached_files() -> set[str]:
+    """Files already in the index — used to tell a new file from a pre-existing one."""
+    out = subprocess.run(["git", "ls-files", "--cached"], capture_output=True, text=True, check=True)
+    return set(out.stdout.splitlines())
 
 
 def owned(path: str, roots: tuple[str, ...], files: list[str]) -> bool:
@@ -70,14 +89,22 @@ def main() -> int:
 
     cc = OpenCC("s2t")
     strict, info = [], []
+    tracked_set = cached_files()
     for name in tracked_files():
         path = pathlib.Path(name)
         if path.suffix.lower() not in SUFFIXES:
             continue
+        is_strict = owned(name, STRICT_ROOTS, STRICT_FILES)
+        # Untracked scratch (a `work/` dump, a teammate's dropped folder) is only read when its
+        # report would actually be used; tracked gateway files still get the information pass.
+        untracked = name not in tracked_set
+        is_info = args.all and owned(name, INFO_ROOTS, []) and not (untracked and path.parts[0] not in INFO_ROOTS)
+        if not (is_strict or is_info):
+            continue
         row = findings(cc, path)
-        if owned(name, STRICT_ROOTS, STRICT_FILES):
+        if is_strict:
             strict += row
-        elif args.all and owned(name, INFO_ROOTS, []):
+        elif is_info:
             info += row
 
     for row in info:

@@ -70,6 +70,13 @@ public enum SharpnessEstimator {
     }
 }
 
+/// The issued Taiwanese plate is 30cm x 12.7cm → 2.37:1 (spec §4 rendering note, and what
+/// `assets/fonts` mocks use).  One number for the whole app: the geometry gate, the drawn
+/// overlay box, and the redrawn plate card must not each carry their own copy.
+public enum PlateGeometry {
+    public static let aspect: Double = 2.37
+}
+
 /// Turns an engine's reported box into the plate rectangle it came from.
 ///
 /// This exists because the two engines do not report the same geometry, and the difference
@@ -82,10 +89,14 @@ public struct BoxCalibration: Equatable, Sendable {
     public var widthRatio: Double
     /// boxH = plateH * heightRatio
     public var heightRatio: Double
+    /// What a plate is actually shaped like.  `plateRect` will not draw anything skinnier than
+    /// this, no matter what `heightRatio` says (see `plateRect`).
+    public var plateAspect: Double = PlateGeometry.aspect
 
-    public init(widthRatio: Double, heightRatio: Double) {
+    public init(widthRatio: Double, heightRatio: Double, plateAspect: Double = PlateGeometry.aspect) {
         self.widthRatio = widthRatio
         self.heightRatio = heightRatio
+        self.plateAspect = plateAspect
     }
 
     /// The fast-alpr YOLO detector is trained on plate rectangles: box == plate.
@@ -102,15 +113,27 @@ public struct BoxCalibration: Equatable, Sendable {
                height: Double(boxHeightPx) / max(0.05, heightRatio))
     }
 
-    /// Expand an engine box into the plate rectangle it was read from, keeping the centre.
-    /// Used for the on-screen overlay and the record crop: Vision's raw text-line box is
-    /// ~1/3 too narrow and half as tall as the plate, so drawing it directly reads to the
-    /// user as "the app is highlighting the wrong thing".
+    /// The plate rectangle a drawn box should take: full plate **width** from the measured
+    /// width inset, but a height that is never more than that width allows.
+    ///
+    /// This is deliberately *not* `plateSize`.  `heightRatio` undoes Vision's tight text line,
+    /// and it was measured on distant plates; used unclamped it draws boxes the user reads as
+    /// broken.  Measured on the user's own footage (`feed-probe`, 2026-12-25, spec §4.1):
+    ///   far  `IMG_8335.MOV`  real plate box 197x64  → unclamped height 152 vs 126 correct
+    ///   near `IMG_8336.MOV`  real plate box 240x107 → unclamped height 255 vs 153 correct
+    /// i.e. the box was 20% too tall at arm's length and **67% too tall** up close, which is
+    /// exactly the "文字框比例怪怪的" in the screenshots on the iPhone.  Capping at `plateAspect`
+    /// puts every real plate in both clips on 2.37:1 with one rule and no new thresholds.
+    ///
+    /// The gates keep using `plateSize`/`verdict`, which is the unclamped mapping: that is what
+    /// still refuses a vertical shop sign (raw aspect 0.41) instead of redrawing it into a
+    /// plate-shaped box and accepting it.
     public func plateRect(from box: CGRect) -> CGRect {
-        let size = plateSize(boxWidthPx: Int(box.width.rounded()),
-                             boxHeightPx: Int(box.height.rounded()))
-        return CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2,
-                      width: size.width, height: size.height)
+        let width = Double(box.width) / max(0.05, widthRatio)
+        let fromRatio = Double(box.height) / max(0.05, heightRatio)
+        let height = min(fromRatio, width / max(0.05, plateAspect))
+        return CGRect(x: box.midX - width / 2, y: box.midY - height / 2,
+                      width: width, height: height)
     }
 }
 
@@ -118,8 +141,8 @@ public struct BoxCalibration: Equatable, Sendable {
 /// detector, so this is what keeps a shop sign out of the record list.  Every threshold is
 /// expressed in *plate* geometry; a `BoxCalibration` maps the engine's box into it.
 public struct PlateBoxFilter: Equatable, Sendable {
-    /// Issued plates are 2.37:1 (spec §4 rendering note, and what `assets/fonts` mocks use).
-    public var targetAspect: Double = 2.37
+    /// Issued plates are 2.37:1 — see `PlateGeometry`.
+    public var targetAspect: Double = PlateGeometry.aspect
     /// OCR wants ≥128px wide crops, and probe2 showed the detector stops emitting boxes
     /// below ~120px in a 1280-wide frame; allow perspective to shrink the visible width.
     public var minWidthPx: Int = 120
@@ -137,8 +160,10 @@ public struct PlateBoxFilter: Equatable, Sendable {
     /// box already spans the plate's height, so the correction inflates it 2.4x and squashes the
     /// aspect.  ±55% accepts 0.45…1.55 of target: that admits the real close-up reads while still
     /// refusing the measured noise (`17` boxes at 0.23–0.40 of target).
-    /// Follow-up owed: a size-dependent height ratio is the honest fix; two regimes is all the
-    /// footage supports so far.
+    /// Follow-up owed: a size-dependent height ratio would tighten this further — two regimes is
+    /// all the footage supports so far.  The *drawing* side no longer needs it, because
+    /// `plateRect` caps the expansion at the plate's real aspect instead of trusting this ratio;
+    /// what still needs it is a stricter gate, which would cost real close-up reads.
     public var aspectTolerance: Double = 0.55
     /// How the engine's box maps to the plate.
     public var calibration: BoxCalibration = .detector

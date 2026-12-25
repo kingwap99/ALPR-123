@@ -53,6 +53,21 @@ enum NotificationService {
         }
     }
 
+    /// 通知現在顯示得出來嗎？能顯示回 `nil`，不能的話回一句**當場要講給使用者聽**的話。
+    ///
+    /// 這是一種會被誤判成辨識故障的失敗：使用者把車號放進名單、也真的掃到了，資料庫有紀錄，
+    /// 但螢幕上什麼都沒有，於是他回報的是「完全無法偵測到車牌」。權限在系統那邊、App 改不了，
+    /// 所以這句話除了承認「剛剛那筆不會跳」，還要去哪裡開也一併講。
+    /// 設定頁本來就有狀態（`statusText`），但那一頁是使用者不會先去看的地方。
+    static var deliveryBlockedReason: String? {
+        switch status {
+        case .authorized, .provisional, .ephemeral: return nil
+        case .denied: return "通知被系統關掉了，到「設定 → 通知 → 誰的車」開啟才會跳出來"
+        case .notDetermined: return "通知還沒開啟，到「設定 → 通知 → 誰的車」開啟才會跳出來"
+        @unknown default: return "通知目前無法顯示，到「設定 → 通知」看一下狀態"
+        }
+    }
+
     private static func currentStatus() async -> UNAuthorizationStatus {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }

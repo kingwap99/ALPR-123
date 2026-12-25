@@ -19,7 +19,9 @@ struct RecordDetailView: View {
     @State private var noteDraft = ""
     @State private var isEditing = false
     @State private var feedback: String?
-    @State private var watchFeedback: String?
+    /// 這塊牌在名單上的那一筆（含聯絡人）；nil = 陌生車號。
+    @State private var watchedEntry: WatchedPlate?
+    @State private var watchEditor = false
 
     var body: some View {
         Group {
@@ -67,6 +69,23 @@ struct RecordDetailView: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
                 plateBlock(event)
+
+                // 已經登記過的聯絡人攤在牌卡下面：站在車位前面時要的是「這是誰、電話多少」，
+                // 不該再點一層。
+                if let entry = watchedEntry, entry.name != nil || entry.phone != nil {
+                    GroupBox("監控聯絡人") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let name = entry.name { Label(name, systemImage: "person") }
+                            if let phone = entry.phone { PhoneLink(phone: phone) }
+                            if let note = entry.note, !note.isEmpty {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                    }
+                }
 
                 GroupBox("判讀") {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
@@ -208,13 +227,14 @@ struct RecordDetailView: View {
 
     @ViewBuilder private func actions(_ event: PlateEvent) -> some View {
         HStack(spacing: 10) {
-            Button {
-                Task {
-                    watchFeedback = await model.watch(plate: event.plate)
-                    await load()
-                }
-            } label: {
-                Label("加入監控", systemImage: "bell.badge")
+            Button { watchEditor = true } label: {
+                // Same sheet as the record list, so 姓名/電話 always goes through one form.
+                Label(watchedEntry == nil ? "加入監控" : "聯絡人", systemImage: "bell.badge")
+            }
+            .accessibilityIdentifier("watchEditorButton")
+            .sheet(isPresented: $watchEditor) {
+                WatchPlateSheet(plate: event.plate, existing: watchedEntry, model: model,
+                                onChange: { Task { await load() } })
             }
             ShareLink(item: model.shareText(for: event)) {
                 Label("分享這筆", systemImage: "square.and.arrow.up")
@@ -224,9 +244,6 @@ struct RecordDetailView: View {
             }
         }
         .buttonStyle(.bordered)
-        if let watchFeedback {
-            Text(watchFeedback).font(.caption).foregroundStyle(.red)
-        }
     }
 
     @ViewBuilder private var crop: some View {
@@ -281,5 +298,6 @@ struct RecordDetailView: View {
         card = model.card(for: row)
         if !isEditing { plateDraft = row.plate }
         if noteDraft.isEmpty { noteDraft = row.note ?? "" }
+        watchedEntry = await model.watchedEntry(plate: row.plate)
     }
 }

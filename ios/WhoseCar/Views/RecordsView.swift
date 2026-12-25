@@ -3,6 +3,12 @@
 // The three geocode states each get their own row treatment because "address not filled in yet"
 // must never look like a bug that lost the location.  Filters run through `PlateStore.search`
 // so the SQL path is what the user exercises (and what the kit tests cover).
+//
+// Tapping a row is where D-10 lives: an **unknown** plate asks 要不要加入監控名單 right there, with
+// 姓名/電話 in the same sheet.  That is the moment a sighting is worth turning into a contact, and
+// making the user find the watch-list page to type it in is how the contact never gets typed.
+// Already-watched plates open the detail directly, and every row shows a bell when it is watched —
+// two different tap behaviours with no visual difference would read as a broken list.
 import SwiftUI
 import WhoseCarKit
 
@@ -15,6 +21,13 @@ struct RecordsView: View {
     /// the list, which on a long scroll reads like the app deleted things.
     @State private var rows: [PlateEvent] = []
     @State private var reloadTask: Task<Void, Never>?
+    /// 名單上的車號 → 那一筆的內容。列表要能分辨「這一點會跳詳情、那一點會問要不要監控」，
+    /// 而更新時表單要預填既有姓名與電話，所以存整筆而不是只有車號。
+    @State private var watched: [String: WatchedPlate] = [:]
+    /// 程式化導航：陌生車號要先問一次，所以不能再用 `NavigationLink` 直接過頁。
+    @State private var path: [Int64] = []
+    /// 非 nil = 正在問「這塊要加入監控嗎」。
+    @State private var watchTarget: PlateEvent?
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -35,16 +48,17 @@ struct RecordsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if rows.isEmpty {
                     ContentUnavailableView(emptyTitle, systemImage: "viewfinder",
                                            description: Text(emptyHint))
                 }
                 ForEach(rows) { event in
-                    NavigationLink { RecordDetailView(model: model, eventID: event.id) } label: {
-                        Row(event: event)
+                    Button { select(event) } label: {
+                        Row(event: event, watched: watched[event.plate] != nil)
                     }
+                    .buttonStyle(.plain)
                     .swipeActions(edge: .trailing) {
                         Button {
                             Task { await model.setStarred(event, !event.starred); await reload() }
@@ -56,6 +70,19 @@ struct RecordsView: View {
                     }
                 }
                 .onDelete(perform: delete)
+            }
+            .navigationDestination(for: Int64.self) { id in
+                RecordDetailView(model: model, eventID: id)
+            }
+            .sheet(item: $watchTarget) { event in
+                WatchPlateSheet(plate: event.plate, existing: watchEntry(for: event.plate),
+                                model: model,
+                                // 「先看這筆紀錄」：先把問答收掉，再進詳情，兩個動作不會疊在一起。
+                                onViewRecord: {
+                                    watchTarget = nil
+                                    path.append(event.id)
+                                },
+                                onChange: { Task { await reload() } })
             }
             .searchable(text: $query, prompt: "車號或地段")
             .toolbar {
@@ -102,7 +129,20 @@ struct RecordsView: View {
 
     private func reload() async {
         rows = await model.records(matching: query, kinds: filter.kinds, starredOnly: filter.starredOnly)
+        let entries = await model.watchedPlates()
+        watched = Dictionary(entries.map { ($0.plate, $0) }, uniquingKeysWith: { first, _ in first })
     }
+
+    /// 點一列。已監控 → 直接看詳情；陌生車號 → 當場問要不要加入名單（D-10）。
+    private func select(_ event: PlateEvent) {
+        if watched[event.plate] != nil {
+            path.append(event.id)
+        } else {
+            watchTarget = event
+        }
+    }
+
+    private func watchEntry(for plate: String) -> WatchedPlate? { watched[plate] }
 
     private func delete(at offsets: IndexSet) {
         let doomed = offsets.map { rows[$0] }
@@ -114,6 +154,8 @@ struct RecordsView: View {
 
     private struct Row: View {
         let event: PlateEvent
+        /// 已在監控名單上：這一列點了會直接進詳情，圖上要講出來。
+        var watched: Bool = false
 
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {
@@ -122,6 +164,10 @@ struct RecordsView: View {
                         Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
                     }
                     Text(event.plate).font(.headline.monospaced())
+                    if watched {
+                        Image(systemName: "bell.badge.fill").foregroundStyle(.tint).font(.caption)
+                            .accessibilityLabel("已在監控名單")
+                    }
                     if let kind = event.kind {
                         Text(kind.label).font(.caption2).foregroundStyle(.secondary)
                             .padding(.horizontal, 6).padding(.vertical, 2)

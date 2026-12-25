@@ -79,6 +79,81 @@ struct NotificationDeliveryTests {
         #expect(try await store.count() == 0)
         #expect(model.statusMessage?.contains("模擬車號不可用") == true)
     }
+
+    /// 通知被系統關掉時，`add()` 會成功、畫面卻永遠不會出現那一則。本機測試主機大多就是這個
+    /// 狀態（上面那兩個 XCTSkip 的測試同一個原因），所以「命中了但沒反應」在真機上很容易被回報成
+    /// 「辨識不到」。這一條釘的是：那種時候掃描頁要自己講出來，而且不能在通知開著時也講。
+    @Test("通知顯示不出來時，命中當下要講出來；開著的時候不要亂講")
+    func blockedDeliveryIsAdmittedAtTheMomentOfTheHit() async throws {
+        let previous = NotificationService.status
+        defer { NotificationService.status = previous }
+
+        for status in [UNAuthorizationStatus.authorized, .provisional, .ephemeral] {
+            NotificationService.status = status
+            #expect(NotificationService.deliveryBlockedReason == nil,
+                    "通知開得出來（\(status.rawValue)）卻被當成關掉")
+        }
+        for (status, phrase) in [(UNAuthorizationStatus.denied, "被系統關掉"),
+                                 (UNAuthorizationStatus.notDetermined, "還沒開啟")] {
+            NotificationService.status = status
+            let reason = try #require(NotificationService.deliveryBlockedReason,
+                                     "這個權限狀態顯示不出通知，卻說沒問題：\(status.rawValue)")
+            #expect(reason.contains(phrase), "狀態 \(status.rawValue) 的說法不對：\(reason)")
+            // App 自己改不了這個權限，所以「去哪開」必須在同一句話裡。
+            #expect(reason.contains("設定"), "要一併講去哪裡開：\(reason)")
+        }
+
+        // 端到端只看使用者看得見的那一行字：走的是掃描命中同一條 `notifyIfWatched`。
+        let (model, _, dir) = try model()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        NotificationService.status = .denied
+        await model.runSimulatedSighting(rawPlate: "adf1101")
+        #expect(model.statusMessage?.contains("已存入紀錄；通知被系統關掉") == true,
+                "掃描頁說：\(model.statusMessage ?? "（什麼都沒有）")")
+
+        // 換一個車號避開同車號冷卻，否則第二次根本不會走到送通知那一步。
+        NotificationService.status = .authorized
+        model.statusMessage = nil
+        await model.runSimulatedSighting(rawPlate: "KKM8801")
+        #expect(model.records.map(\.plate).contains("KKM-8801"))
+        #expect(model.statusMessage == nil, "通知開著的時候不該跳出「被關掉」那句話")
+    }
+
+    /// 命中那一條是 App 自己畫的，不靠通知權限（§8.3）。模擬器上實測過：系統那則送得進去
+    /// （上面兩條 authorized 測試都是 passed，不是 skip），橫幅卻從來不渲染 —
+    /// 所以「使用者看得見的回應」不能寄託在系統橫幅上。這一條釘的就是那個回歸。
+    @Test("名單命中時畫面自己要有回應，而且講的是同一句話")
+    func hitAlwaysShowsAnInAppBanner() async throws {
+        let previous = NotificationService.status
+        defer { NotificationService.status = previous }
+        let (model, _, dir) = try model()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 關著通知也要看得到：這一條的成立不該依賴任何權限狀態。
+        NotificationService.status = .denied
+        _ = await model.watch(plate: "ADF-1101", name: "王小明", phone: "0912345678")
+        await model.runSimulatedSighting(rawPlate: "adf1101")
+
+        let hit = try #require(model.watchHit, "命中之後畫面上那一條是空的")
+        #expect(hit.title == "看見 ADF-1101", "標題和通知用的不是同一句話：\(hit.title)")
+        #expect(hit.body.contains("王小明"), "有聯絡人時要先講人是誰：\(hit.body)")
+        #expect(hit.phone == "0912345678", "螢幕上要能直接撥：\(hit.phone ?? "（沒有電話）")")
+
+        // 會自己收起來：下一輛車來的時候不該被上一條佔著畫面。
+        model.presentWatchHit(hit, seconds: 0.2)
+        #expect(model.watchHit != nil)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(model.watchHit == nil, "那一條沒收，會一直蓋著取景畫面")
+    }
+
+    @Test("不在名單上的車不該跳出那一條")
+    func unknownPlateShowsNoBanner() async throws {
+        let (model, _, dir) = try model()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.runSeededSighting(rawPlate: "kkm8801")   // 只入庫，不進名單
+        #expect(model.watchHit == nil, "沒在名單上卻假報命中")
+        #expect(model.records.map(\.plate) == ["KKM-8801"])
+    }
 }
 
 /// The two checks that need an *authorized* notification host, in XCTest because that is the

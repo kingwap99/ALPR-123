@@ -325,3 +325,127 @@ struct MigrationTests {
         #expect(try await reopened.watched(plate: "adf1101") != nil)
     }
 }
+
+/// 監控名單現在要能記姓名與電話（使用者：「方便連繫」）。兩件事要驗：新欄位存得進去，
+/// 以及**舊檔升級不能把已經建好的名單變空**——那是使用者唯一的一份名單（D-5）。
+@Suite("監控名單的聯絡人")
+struct WatchContactTests {
+    @Test("姓名與電話存得進去、讀得出來，空白等於沒有")
+    func roundTrip() async throws {
+        let store = try PlateStore(path: ":memory:")
+        _ = try await store.watch(WatchedPlate(plate: "ADF1101", name: "  王小明 ",
+                                               phone: "0912-345-678", note: "紅色車"))
+        let row = try #require(try await store.watched(plate: "adf-1101"))
+        #expect(row.name == "王小明", "前後空白不是資料")
+        #expect(row.phone == "0912-345-678", "電話照使用者打的樣子存，重新格式化就是猜")
+        #expect(row.note == "紅色車")
+
+        // 更新時沒填要等於清空，不能留著上一個住戶的電話
+        _ = try await store.watch(WatchedPlate(plate: "ADF-1101", name: "", phone: "  "))
+        let edited = try #require(try await store.watched(plate: "ADF-1101"))
+        #expect(edited.name == nil)
+        #expect(edited.phone == nil)
+
+        // 名單上的順序與其它欄位不受影響
+        _ = try await store.watch(WatchedPlate(plate: "A12-3456", name: "李大院",
+                                               phone: "0988123456", notify: false,
+                                               quietStartMinute: 1_320, quietEndMinute: 420))
+        let list = try await store.watched()
+        #expect(list.map(\.plate) == ["A12-3456", "ADF-1101"])
+        let bike = list.first { $0.plate == "A12-3456" }
+        #expect(bike?.name == "李大院")
+        #expect(bike?.phone == "0988123456")
+        #expect(bike?.notify == false)
+        #expect(bike?.quietStartMinute == 1_320)
+        #expect(bike?.quietEndMinute == 420)
+    }
+
+    /// 「留空就是清空」這條規則對三個欄位都要成立，備註也不例外。
+    /// 表單上把三個欄位都清掉送出來的可能是空字串，也可能是使用者多按的空白鍵；
+    ///  存成 `""` 的話，那一列永遠刪不乾淨，匯出檔裡也會多出一欄看起來有內容的空白。
+    @Test("姓名、電話、備註：一整串空白等於沒填，不是第二種狀態")
+    @MainActor
+    func whitespaceCountsAsNoValue() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wc-contact-blank-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(WatchedPlate(plate: "ADF-1101", name: "   ", phone: "\t", note: " \n ")
+                .note == nil, "備註留空白會被當成有內容")
+        let store = try PlateStore(path: dir.appendingPathComponent("e.sqlite").path)
+        _ = try await store.watch(WatchedPlate(plate: "ADF-1101", name: "王小明",
+                                               phone: "0912345678", note: "停在騎樓"))
+        _ = try await store.watch(WatchedPlate(plate: "ADF-1101", name: "", phone: "", note: "  "))
+        let cleared = try #require(try await store.watched(plate: "ADF-1101"))
+        #expect(cleared.name == nil)
+        #expect(cleared.phone == nil)
+        #expect(cleared.note == nil, "資料庫裡還留著那串空白")
+    }
+
+    /// A database written by the build the user has installed (schema 2: no contact columns).
+    private func writeV2Database(at path: String) throws {
+        var handle: OpaquePointer?
+        #expect(sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK)
+        func run(_ sql: String) {
+            var error: UnsafeMutablePointer<CChar>?
+            #expect(sqlite3_exec(handle, sql, nil, nil, &error) == SQLITE_OK,
+                    "sqlite failed: \(error.map { String(cString: $0) } ?? "?")")
+        }
+        run("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        run("""
+        CREATE TABLE events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL, plate TEXT NOT NULL,
+          plate_raw TEXT NOT NULL, repair_from TEXT, plate_type TEXT, direction TEXT,
+          confidence_raw REAL NOT NULL DEFAULT 0, confidence_gram REAL NOT NULL DEFAULT 0,
+          confidence_fused REAL NOT NULL DEFAULT 0, frames_voted INTEGER NOT NULL DEFAULT 1,
+          detector_score REAL, ocr_mean_prob REAL, sharpness REAL, box_width_px INTEGER,
+          image_path TEXT, lat REAL, lon REAL, location_accuracy REAL,
+          geocode_state TEXT NOT NULL DEFAULT 'off', address TEXT,
+          engine TEXT NOT NULL DEFAULT '', note TEXT, starred INTEGER NOT NULL DEFAULT 0);
+        """)
+        run("""
+        CREATE TABLE IF NOT EXISTS watched_plates(
+          plate TEXT PRIMARY KEY, note TEXT, notify INTEGER NOT NULL DEFAULT 1,
+          quiet_start_minute INTEGER, quiet_end_minute INTEGER, created_ms INTEGER NOT NULL);
+        """)
+        run("INSERT INTO meta(key, value) VALUES('schema_version','2');")
+        run("""
+        INSERT INTO watched_plates(plate, note, notify, quiet_start_minute, quiet_end_minute, created_ms)
+        VALUES('MQB-9003','停在騎樓',1,1320,420,1766000000000);
+        """)
+        sqlite3_close(handle)
+    }
+
+    @Test("v2 名單升級：既存那一筆一個欄位都不能掉，新欄位立刻能用")
+    func v2UpgradesInPlace() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("whosecar-v2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("events.sqlite").path
+        try writeV2Database(at: path)
+
+        let store = try PlateStore(path: path)
+        #expect(try await store.schemaVersionOnDisk() == PlateStore.schemaVersion)
+
+        let row = try #require(try await store.watched(plate: "MQB-9003"))
+        #expect(row.note == "停在騎樓", "升級把使用者寫好的備註弄掉了")
+        #expect(row.notify)
+        #expect(row.quietStartMinute == 1_320)
+        #expect(row.quietEndMinute == 420)
+        #expect(row.created.timeIntervalSince1970 > 1_700_000_000)
+        #expect(row.name == nil && row.phone == nil)
+
+        _ = try await store.watch(WatchedPlate(plate: "mqb9003", name: "陳里長",
+                                               phone: "0921555123", note: "停在騎樓"))
+        let reopened = try PlateStore(path: path)
+        let filled = try #require(try await reopened.watched(plate: "MQB-9003"))
+        #expect(filled.name == "陳里長")
+        #expect(filled.phone == "0921555123")
+        // 同一個檔案第二次開啟不能再把名字衝掉
+        _ = try await reopened.watch(WatchedPlate(plate: "MQB-9003", name: "陳里長",
+                                                  phone: "0921555123", note: "停在騎樓"))
+        #expect(try await reopened.watched(plate: "MQB-9003")?.name == "陳里長")
+    }
+}
