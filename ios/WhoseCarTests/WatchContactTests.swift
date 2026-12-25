@@ -71,6 +71,29 @@ struct WatchContactTests {
         #expect(full.title == "看見 ADF-1101")
     }
 
+    @Test("框上的聯絡人行：讀成合法車號才查名單，半截 OCR 原文一筆都不給碰")
+    func contactLineOnlyForLegalReads() async throws {
+        let (model, _, dir) = try model()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = await model.saveWatch(plate: "DL-7068", name: "陳大文", phone: "0912345678", note: "B2 車位")
+        await model.refreshWatchCache()
+
+        let full = try #require(model.contactLine(for: "DL-7068"))
+        #expect(full == "陳大文・0912345678・B2 車位")
+        #expect(model.contactLine(for: "ADF-1101") == nil, "未監控的車牌不該出現第二行")
+
+        // 掃描頁走的是 `contactLine(for: reading)`：`plate == nil` 代表還沒讀出車號，
+        // 這時拿去查名單會讓 `BLB` 這種半截讀取命中 `BLB-1112` 那一列。
+        let partial = PlateReader.evaluate(raw: "BLB")
+        #expect(partial.plate == nil)
+        _ = await model.saveWatch(plate: "BLB-1112", name: "", phone: "", note: "")
+        await model.refreshWatchCache()
+        #expect(model.contactLine(for: partial) == nil, "半截 OCR 原文被查進了名單")
+
+        // 三個欄位全空也要有個交代，否则框上出現「有框無字」的第二行。
+        #expect(model.contactLine(for: PlateReader.evaluate(raw: "BLB-1112")) == "已加入監控")
+    }
+
     @Test("詳情頁讀得到那一筆的聯絡人")
     func detailCanReadTheEntry() async throws {
         let (model, _, dir) = try model()

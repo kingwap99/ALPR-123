@@ -85,4 +85,25 @@ struct OverlayLabelTests {
         let atTop = CGRect(x: 40, y: 12, width: 200, height: 84)
         #expect(OverlayLabel.edge(for: atTop, labelHeight: OverlayLabel.labelHeight) == .below)
     }
+
+    @Test("聯絡人那行只在有內容時出現，超長只砍備註的尾巴")
+    func detailLineOnlyWhenWatched() {
+        #expect(OverlayLabel.detail(nil) == nil, "未監控的車牌不該看到一條空白")
+        #expect(OverlayLabel.detail("") == nil)
+        #expect(OverlayLabel.detail("   ") == nil, "全空白視同沒有")
+        #expect(OverlayLabel.detail("陳大文・0912345678") == "陳大文・0912345678")
+        let long = OverlayLabel.detail("陳大文・0912345678・" + String(repeating: "備", count: 40))!
+        #expect(long.count == OverlayLabel.maxDetailCharacters)
+        #expect(long.hasSuffix("…"))
+        #expect(long.hasPrefix("陳大文・0912345678"), "姓名與電話必須留得住，被截的只能是備註")
+    }
+
+    @Test("兩行標註的翻邊用真高度：單行放得下、兩行會壓框的位置要翻到下方")
+    func twoLineLabelFlipsEarlier() {
+        // 框上緣距安全區 25pt：一行（20pt）放得下，兩行（20+16=36pt）放不下。
+        let box = CGRect(x: 40, y: 33, width: 200, height: 84)
+        #expect(OverlayLabel.edge(for: box, labelHeight: OverlayLabel.labelHeight(withDetail: false)) == .above)
+        #expect(OverlayLabel.edge(for: box, labelHeight: OverlayLabel.labelHeight(withDetail: true)) == .below)
+        #expect(OverlayLabel.labelHeight(withDetail: true) == OverlayLabel.labelHeight + OverlayLabel.detailHeight)
+    }
 }

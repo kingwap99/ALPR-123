@@ -235,7 +235,11 @@ struct OverlayBoxesView: View {
             // `alignmentGuide` is what moves it fully clear of the border: without it the label's
             // own top edge is aligned to the box, i.e. it would still sit on top of the plate.
             Group {
-                switch OverlayLabel.edge(for: rect, labelHeight: OverlayLabel.labelHeight) {
+                // 翻邊的高度必須是「標註真的有多高」。有聯絡人那行時標註是 36pt 而不是 20pt，
+                // 還拿 20 去判斷，車牌貼著畫面上緣時會選 .above、第二行直接裁出螢幕外
+                // （IMG_8342 綠框 y=57px 就是這種位置）。
+                switch OverlayLabel.edge(for: rect,
+                                         labelHeight: OverlayLabel.labelHeight(withDetail: box.contact != nil)) {
                 case .above:
                     outline.overlay(alignment: .topLeading) {
                         label.alignmentGuide(.top) { $0[.bottom] }
@@ -265,14 +269,25 @@ struct OverlayBoxesView: View {
 
         /// `fixedSize` is the no-wrap half of the fix: without it the label is proposed the box's
         /// own width, so a narrow box truncates a correct read to `DL-…`.
+        ///
+        /// 監控中的車牌在這個標註裡多一行聯絡人（`姓名・電話・備註`）。回饋 2026-12-26
+        /// 「文字框如果是監控中的車牌，要同時顯示相關訊息」——命中橫幅 6 秒收起來之後，框上這行
+        /// 是掃描頁唯一還說得出「這是誰的車」的地方。車號行維持 monospaced（逐字對位），姓名
+        /// 用系統字體（中文逐字等寬沒有意義，反而更難讀）。
         private var label: some View {
-            Text(OverlayLabel.text(box.label))
-                .font(.caption2.monospaced())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(tint.opacity(box.accepted ? 0.95 : 0.7),
-                            in: RoundedRectangle(cornerRadius: 4))
-                .fixedSize()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(OverlayLabel.text(box.label))
+                    .font(.caption2.monospaced())
+                if let contact = box.contact {
+                    Text(contact)
+                        .font(.caption2)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(tint.opacity(box.accepted ? 0.95 : 0.7),
+                        in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
         }
     }
 }

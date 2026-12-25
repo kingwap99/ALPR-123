@@ -81,4 +81,29 @@ public enum OverlayLabel {
     /// Rough rendered height of the caption used on the scanner, so placement can be decided
     /// from geometry alone.  Measured: `.caption2` line + 4 pt padding ≈ 20 pt on an iPhone.
     public static let labelHeight: Double = 20
+
+    /// 聯絡人那一行（第二行）加的高度：字級同為 `.caption2`，行距壓到 1pt。20+16=36 是
+    /// 兩行標註的安全上限（實際量到 ≈31）。這個數字不是裝飾——標註翻邊的判斷要用
+    /// 「標註真的有多高」，兩行的時候還拿 20 去算，車牌貼在畫面上緣時第二行就會溢出螢幕
+    /// 或壓進框裡蓋住車牌，正是 §4.7 那種會被當成 bug 的畫面（IMG_8342 右上角綠框就貼邊）。
+    public static let detailHeight: Double = 16
+
+    /// 有聯絡人時標註是兩行。翻邊判斷一律經這裡取高度，不要在任何地方寫死 20。
+    public static func labelHeight(withDetail: Bool) -> Double {
+        withDetail ? labelHeight + detailHeight : labelHeight
+    }
+
+    /// 聯絡人那一行的上限（含省略號）。姓名與電話是「站在車位前要看的東西」，必須留得住；
+    /// `ScanViewModel.contactLine` 排的順序是姓名・電話・備註，所以被截掉的永遠是備註的尾巴。
+    public static let maxDetailCharacters = 26
+
+    /// 框上的聯絡人第二行。沒有內容（nil／空字串／全空白）回 `nil`，呼叫端就不畫那一行——
+    /// 未監控的車牌不該看到一條空白。
+    public static func detail(_ raw: String?, limit: Int = maxDetailCharacters) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.count > limit else { return trimmed }
+        return String(trimmed.prefix(limit - 1)) + "…"
+    }
 }

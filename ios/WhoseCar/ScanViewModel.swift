@@ -91,6 +91,10 @@ final class ScanViewModel {
         var tooFar: Bool = false
         var label: String
         var accepted: Bool
+        /// 這一框讀到的車號**在監控名單上**時要一起顯示的聯絡人（`姓名・電話・備註`）。
+        /// nil = 不在名單上，那一行就不畫。回饋：「文字框如果是監控中的車牌，要同時顯示相關
+        /// 訊息」——命中橫幅 6 秒就收起來，但對準車牌那幾秒眼睛本來就落在框上。
+        var contact: String? = nil
     }
 
     struct LockedInfo: Equatable {
@@ -135,6 +139,13 @@ final class ScanViewModel {
     func refreshWatchCache() async {
         let rows = (try? await store.watched()) ?? []
         watchCache = Dictionary(uniqueKeysWithValues: rows.map { ($0.plate, $0) })
+    }
+
+    /// 讀成的車號在名單上時那一行聯絡人。還沒讀出合法車號（`plate == nil`）就回 nil，
+    /// 不能拿 OCR 原文去查名單——那樣 `BLB` 這種半截讀取會命中不該命中的列。
+    func contactLine(for reading: PlateReading) -> String? {
+        guard let plate = reading.plate else { return nil }
+        return contactLine(for: plate)
     }
 
     /// 車號在名單上時要顯示的那一行聯絡人（姓名・電話・備註），不在名單上回 nil。
@@ -524,7 +535,11 @@ final class ScanViewModel {
             boxes.append(OverlayBox(rect: plateBox, rawRect: item.candidate.box,
                                     sharpness: sharpness, tooFar: tooFar,
                                     label: accepted || tooFar ? (reading.plate ?? reading.normalized) : candidate.text,
-                                    accepted: accepted))
+                                    accepted: accepted,
+                                    // 只要那條文字被讀成合法車號就去對名單，**不看幾何閘門**：
+                                    // 「太遠」那一框也該讓人看出這是名單上的車，否則提示只剩
+                                    // 「太遠，靠近一點」，卻不說靠近了要認的是誰。
+                                    contact: OverlayLabel.detail(contactLine(for: reading))))
             // 過閘門就入庫，不再有「自動入庫」開關（D-11）。這支手機的用途就是把手機看到的車號
             // 記下來，開關只會讓人在隔天找不到紀錄時先懷疑 app。
             guard accepted else { continue }
