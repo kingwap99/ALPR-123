@@ -47,6 +47,12 @@ struct WhoseCarApp: App {
             // 命中那一句話要用的是系統的**實際**權限，不是「我們曾經問過」。第一次取決於這一行的
             // 時序：`notifyIfWatched` 可能在使用者進設定頁之前就先跑一次。
             await NotificationService.refreshStatus()
+            if let plate = ScanViewModel.simulatedLockPlate {
+                // 探測/回歸用：模擬器沒有相機，`shutter()` 走不到 `lastLock = ...`，
+                // 這一顆讓「按下快門後鎖定列也在畫面上」的堆疊能被重現。
+                // 放在開場最前面：後段的 await 若被取消，這個同步鉤子仍會生效。
+                started.presentSimulatedLock(plate: plate, seconds: 30)
+            }
             if let plate = ScanViewModel.simulatedHitPlate {
                 // The simulated hit is the one moment asking for permission is free: the alert
                 // covers a startup screen instead of the viewfinder.  Real launches still ask
@@ -58,6 +64,9 @@ struct WhoseCarApp: App {
             if let plate = ScanViewModel.seededRecordPlate {
                 // 只要紀錄、不要名單：給「點陌生車號時問要不要監控」那條 UI 路徑用。
                 await started.runSeededSighting(rawPlate: plate)
+            }
+            if !ScanViewModel.seededSightings.isEmpty {
+                await started.runSeededSightings(ScanViewModel.seededSightings)
             }
             if let plate = ScanViewModel.seededWatchedRecordPlate {
                 // 紀錄＋名單（含姓名電話）：給「紀錄列顯示監控聯絡人」那條 UI 路徑用。

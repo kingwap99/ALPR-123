@@ -360,6 +360,54 @@ final class ScanViewModel {
         return arguments[index + 1]
     }
 
+    /// `-WhoseCarSeedSightings <a,b,c,...>` — 一次塞好幾筆目擊，走和單筆一樣的入庫路。
+    /// 探測「最近 5 筆」填滿時掃描頁塞不塞得下要用它；單筆參數辦不到這件事。
+    static let seedSightingsArgument = "-WhoseCarSeedSightings"
+
+    /// 探測用：`-WhoseCarSimulateLock <rawPlate>` 讓 `lastLock` 在啟動時就出現，
+    /// 這是模擬器上唯一能重現「鎖定列（含聯絡人）也在畫面上」的途徑——模擬器沒有
+    /// 相機，`shutter()` 走不到 `lastLock = ...` 那一行。正常啟動不帶參數就什麼都不跑。
+    /// `-WhoseCarSimulateRichContact` — 讓模擬命中的名單那一筆帶上姓名、電話、長備註
+    /// **與靜默時段**。為什麼要這個：使用者XS上的命中橫幅（IMG_8342那台的真實名單）
+    /// 就是「標題＋完整地址＋姓名＋電話＋會換行的備註＋靜默為什麼沒響」七八行高，
+    /// 舊排版正是被這個高度推爆的。只有短地址的模擬命中重現不出來（探測踩過）。
+    /// 測試專用；沒有這個參數時名單內容維持原本的「啟動參數模擬」。
+    static let simulateRichContactArgument = "-WhoseCarSimulateRichContact"
+
+    static var simulateRichContact: Bool {
+        ProcessInfo.processInfo.arguments.contains(simulateRichContactArgument)
+    }
+
+    static let simulateLockArgument = "-WhoseCarSimulateLock"
+
+    static var simulatedLockPlate: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: simulateLockArgument),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// 探測用：把 `lastLock` 設成「剛锁定、撤銷窗口還沒過」的狀態。`shutter()` 在
+    /// 模擬器上拍不到東西，這個函式讓同一份 `LockedInfo` 能從啟動參數進到畫面上。
+    func presentSimulatedLock(plate rawPlate: String, seconds: Double) {
+        // `canonical()` 回的是**顯示式**（`ADF-1101`，含連字號），丟給 `layout(of:)`
+        // 會回 nil——那一支吃的是無連字號的正規化字串。本輪探測在這裡踩過：hook
+        // 靜靜地沒生效，鎖定列根本沒上過畫。`PlateReader.evaluate` 一次給齊兩者。
+        let reading = PlateReader.evaluate(raw: rawPlate)
+        guard let plate = reading.plate, let kind = reading.kind else { return }
+        lastLock = LockedInfo(plate: plate, kindLabel: kind.label, confidence: 0.9,
+                              revocableUntil: Date().addingTimeInterval(seconds),
+                              contact: contactLine(for: plate))
+        statusMessage = "已存入紀錄（探測參數）"
+    }
+
+    static var seededSightings: [String] {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: seedSightingsArgument),
+              index + 1 < arguments.count else { return [] }
+        return arguments[index + 1].split(separator: ",").map(String.init)
+    }
+
     /// `-WhoseCarSeedWatchedRecord <rawPlate>` — 入庫一筆「名單上已有、而且名單那筆有聯絡人」
     /// 的紀錄。給紀錄頁「每一列顯示對映監控名單的訊息」那條 UI 路徑用（回饋 2026-12-26）：
     /// 原有的 `-WhoseCarSeedRecord` 刻意不入名單，正好是這條路徑的反面。姓名與電話是固定值，
@@ -390,6 +438,10 @@ final class ScanViewModel {
     }
 
     /// 存一筆「名單上沒有」的紀錄，走的是和掃描一樣寫進 SQLite 的那條路。
+    func runSeededSightings(_ rawPlates: [String]) async {
+        for raw in rawPlates { await runSeededSighting(rawPlate: raw) }
+    }
+
     func runSeededSighting(rawPlate: String, withContact: Bool = false) async {
         guard let plate = PlateGrammar.canonical(rawPlate) else {
             statusMessage = "模擬車號不可用：\(rawPlate)"
@@ -421,7 +473,16 @@ final class ScanViewModel {
         }
         do {
             if try await store.watched(plate: plate) == nil {
-                _ = try await store.watch(WatchedPlate(plate: plate, note: "啟動參數模擬"))
+                if Self.simulateRichContact {
+                    // 高度湊齊使用者真實那一筆：姓名、電話、會換行的備註、靜默時段
+                    // （靜默讓 `shouldNotify` 成為 false，橫幅因此多出一行「為什麼沒響」）。
+                    _ = try await store.watch(WatchedPlate(
+                        plate: plate, name: Self.seededContactName, phone: Self.seededContactPhone,
+                        note: "紅色TOYOTA，停在B2的柱位旁，平常週一到週五晚上都會看到這台車",
+                        quietStartMinute: 0, quietEndMinute: 1_439))
+                } else {
+                    _ = try await store.watch(WatchedPlate(plate: plate, note: "啟動參數模擬"))
+                }
             }
             // 名單快取是「加入監控時間」的來源（`watchAddedTimes`）。真實路徑靠 `watch()` 順手更新它，
             // 這個鉤子直接寫 store，所以這裡要自己補一次——否則這一版的浮水印永遠不會出現第二行，
@@ -431,7 +492,16 @@ final class ScanViewModel {
             statusMessage = "模擬寫名單失敗：\(error.localizedDescription)"
             return
         }
-        let event = PlateEvent(timestamp: Date(), plate: plate, plateRaw: rawPlate, engine: "simulated")
+        // 使用者XS上那一筆的橫幅內文有**完整地址**（新北市中和區景安里景平路…），
+        // 在放大字級下會多換一到兩行——探測證實短「地點待補」不夠重現溢出（本輪踩過）。
+        // `notificationText` 的地點讀的是 store 那一列，所以地址要跟著 insert 進去的
+        // 才是真的會出現在橫幅上的那一段。
+        var address: String? = nil
+        if Self.simulateRichContact {
+            address = "新北市中和區景安里景平路一段88巷12弄3號"
+        }
+        let event = PlateEvent(timestamp: Date(), plate: plate, plateRaw: rawPlate,
+                               address: address, engine: "simulated")
         guard let id = try? await store.insert(event) else {
             statusMessage = "模擬入庫失敗"
             return
@@ -981,7 +1051,8 @@ final class ScanViewModel {
         presentWatchHit(WatchHit(plate: plate, title: text.title, body: text.body,
                                  name: entry.name, phone: entry.phone, note: entry.note,
                                  muted: !decision.shouldNotify,
-                                 mutedReason: decision.shouldNotify ? nil : Self.mutedText(decision)))
+                                 mutedReason: decision.shouldNotify ? nil : Self.mutedText(decision)),
+                        seconds: Self.watchHitHoldSeconds)
         guard decision.shouldNotify else { return }
         await NotificationService.deliver(title: text.title, body: text.body, identifier: plate)
         // 送出去不等於看得見。權限被系統關掉時 `add()` 會成功、通知卻永遠不會出現，
@@ -996,6 +1067,16 @@ final class ScanViewModel {
 
     /// 顯示命中那一條，`seconds` 秒後自己收起來（掃到下一輛車不該被上一條佔著畫面）。
     /// 時間做成參數是因為 UI 測試要能在它消失之前抓得到畫面：真機 6 秒是禮貌，測試要的是確定性。
+    /// `-WhoseCarSimulateHitHold <秒>` — 命中橫幅在畫面上停留多久（預設 6）。
+    /// 小螢幕回歸測試要在「橫幅＋鎖定列＋最近 5 筆」同時在畫面上時量框架，
+    /// 6 秒不夠穩（系統權限對話框就會吃掉一半），探測踩過。正常啟動不受影響。
+    static var watchHitHoldSeconds: Double {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-WhoseCarSimulateHitHold"),
+              index + 1 < arguments.count, let value = Double(arguments[index + 1]) else { return 6 }
+        return max(0.2, value)
+    }
+
     @discardableResult
     func presentWatchHit(_ hit: WatchHit, seconds: Double = 6) -> WatchHit {
         watchHitTimer?.cancel()

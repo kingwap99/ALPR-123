@@ -30,19 +30,33 @@ struct ScannerView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
 
-                VStack {
-                    PhaseChip(phase: model.phase, sharpness: model.lastSharpness)
-                        .padding(.top, 8)
-                    // 名單命中：畫面自己講（§8.3）。放最上面是因為掃描時眼睛在取景框中間，
-                    // 這一條既不會被手擋住，也不會蓋住正在對準的車牌。
-                    if let hit = model.watchHit {
-                        WatchHitBanner(hit: hit)
-                            .padding(.horizontal, 12)
+                VStack(spacing: 0) {
+                    // 上半部只有「會變高」更新的東西：狀態膠囊、hit 橫幅（含聯絡人／備註）、
+                    // 最近 5 筆。整個包進 ScrollView 是為了讓這一區在空間不足時**自行容納**，
+                    // 而不是把下面的功能鍵群推出螢幕——回饋 2026-12-27（iPhone XS）：
+                    // 「下方的功能按鈕會消失」。舊版把功能鍵群和這些資訊塞在同一條沒有防線
+                    // 的 VStack 裡，資訊一長高，下面整排就跟著被推出安全區。
+                    // 內容少時它浮在頂部，內容多時自己捲動，功能鍵群不會跟著被推。
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            PhaseChip(phase: model.phase, sharpness: model.lastSharpness)
+                                .padding(.top, 8)
+                            // 名單命中：畫面自己講（§8.3）。放最上面是因為掃描時眼睛在取景框中間，
+                            // 這一條既不會被手擋住，也不會蓋住正在對準的車牌。
+                            if let hit = model.watchHit {
+                                WatchHitBanner(hit: hit)
+                                    .padding(.horizontal, 12)
+                            }
+                            // §8.1「最近 5 筆」：讓人在按快門前後都看得到剛存了什麼，
+                            // 不用跳到紀錄頁再跳回來（那是會讓人不願用這個功能的那種摩擦）。
+                            RecentWatermark(entries: model.recentEntries())
+                        }
                     }
-                    // §8.1「最近 5 筆」：讓人在按快門前後都看得到剛存了什麼，
-                    // 不用跳到紀錄頁再跳回來（那是會讓人不願用這個功能的那種摩擦）。
-                    RecentWatermark(entries: model.recentEntries())
-                    Spacer()
+                    .frame(maxHeight: .infinity, alignment: .top)
+
+                    // 下半部是功能鍵群：鎖定列、狀態、快門。這一段必須**獨立於上區的長度**，
+                    // 所以放在 ScrollView 之外、直接釘在底部。小螢幕、放大字級、命中橫幅
+                    // 帶長備註都會讓資訊變高——代價只該由上面的資訊區吸收。
                     if let lock = model.lastLock {
                         LockToast(lock: lock, canRevoke: lock.revocableUntil > Date()) {
                             Task { await model.revokeLastLock() }
