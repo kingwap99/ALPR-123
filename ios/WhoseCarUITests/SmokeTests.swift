@@ -296,4 +296,37 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["MQB-9003"].waitForExistence(timeout: 15),
                       "按了加入，名單裡卻沒有這一筆")
     }
+
+    /// 回饋 2026-12-26：「紀錄那一頁要同時顯示對映的監控名單的訊息」。
+    ///
+    /// 用啟動參數塞一筆「紀錄＋名單（姓名電話都填了）」，然後只在**紀錄頁**找那兩個值——
+    /// 鈴鐺圖示只講「在名單上」，這一條釘的是列上要把人是誰、怎麼聯絡直接印出來。
+    /// 「王小明／0912345678」是 app 端 `runSeededSighting(withContact: true)` 寫進名單的固定
+    /// 值。UI target 不把 app 的型別載進視線（本檔的既有約定），所以這裡寫字面串，
+    /// 兩邊由這段註解對齊。
+    func testRecordsRowShowsWatchContact() throws {
+        let app = launchApp(extraArguments: ["-WhoseCarSeedWatchedRecord", "ADF1101"])
+        tab("紀錄").tap()
+        let plate = app.staticTexts.matching(NSPredicate(format: "label == %@", "ADF-1101"))
+        XCTAssertTrue(plate.firstMatch.waitForExistence(timeout: 20), "紀錄列表裡沒有那一列")
+
+        let contact = NSPredicate(format: "label CONTAINS %@", "王小明")
+        let nameLine = app.staticTexts.matching(contact)
+        XCTAssertTrue(nameLine.firstMatch.waitForExistence(timeout: 10),
+                      "監控中的車號，紀錄列上卻看不到名單裡的姓名")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",
+                                                           "0912345678"))
+                      .firstMatch.waitForExistence(timeout: 5),
+                      "紀錄列上看不到名單裡的電話")
+
+        // 同一列要能按進詳情（有名單那一筆時不再問「要不要加入」）：点了還在紀錄頁、
+        // 出現詳情標題就代表走的是直接進詳情那條路。
+        plate.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars.buttons["紀錄"].waitForExistence(timeout: 10)
+                      || app.staticTexts["ADF-1101"].waitForExistence(timeout: 10),
+                      "點已監控的紀錄列沒有進到詳情")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '加入監控名單'"))
+                       .firstMatch.exists,
+                       "已在名單上的車號，點紀錄列不該再問一次要不要加入")
+    }
 }

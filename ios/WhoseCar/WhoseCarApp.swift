@@ -59,6 +59,10 @@ struct WhoseCarApp: App {
                 // 只要紀錄、不要名單：給「點陌生車號時問要不要監控」那條 UI 路徑用。
                 await started.runSeededSighting(rawPlate: plate)
             }
+            if let plate = ScanViewModel.seededWatchedRecordPlate {
+                // 紀錄＋名單（含姓名電話）：給「紀錄列顯示監控聯絡人」那條 UI 路徑用。
+                await started.runSeededSighting(rawPlate: plate, withContact: true)
+            }
         } catch {
             // A broken database must not look like a camera bug; say which one it is.
             startupError = "無法開啟本機資料庫：\(error.localizedDescription)"

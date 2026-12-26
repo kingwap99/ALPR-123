@@ -42,6 +42,17 @@ public struct WatchedPlate: Equatable, Identifiable, Sendable {
 
     public var id: String { plate }
 
+    /// 名單這一筆要給人讀的一行聯絡人（`姓名・電話・備註`）。掃描頁框上的第二行與紀錄頁
+    /// 每一列用的是同一個字串——兩頁對同一台車講不同的話，使用者會有一頁是錯的。
+    /// 三個欄位全空時回「已加入監控」：那一筆既然在名單上，行就不能是空白。
+    public var contactSummary: String {
+        let parts = [name, phone, note].compactMap { field -> String? in
+            guard let field, !field.isEmpty else { return nil }
+            return field
+        }
+        return parts.isEmpty ? "已加入監控" : parts.joined(separator: "・")
+    }
+
     /// Empty strings become `nil` on the way in, so "cleared the field" and "never filled it in"
     /// cannot be two different things in the UI, the store, or the export.
     static func trimmed(_ text: String?) -> String? {

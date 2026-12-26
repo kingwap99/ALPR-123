@@ -330,6 +330,16 @@ struct MigrationTests {
 /// 以及**舊檔升級不能把已經建好的名單變空**——那是使用者唯一的一份名單（D-5）。
 @Suite("監控名單的聯絡人")
 struct WatchContactTests {
+    @Test("contactSummary 是掃描框與紀錄列共用的那一行")
+    func contactSummary() {
+        #expect(WatchedPlate(plate: "ADF-1101", name: "陳大文", phone: "0912345678",
+                             note: "B2 車位").contactSummary == "陳大文・0912345678・B2 車位")
+        #expect(WatchedPlate(plate: "ADF-1101", name: nil, phone: "0912345678")
+                .contactSummary == "0912345678", "缺的欄位不該留下多餘的分隔號")
+        #expect(WatchedPlate(plate: "ADF-1101").contactSummary == "已加入監控",
+                "三個欄位全空時那一列不能是空白")
+    }
+
     @Test("姓名與電話存得進去、讀得出來，空白等於沒有")
     func roundTrip() async throws {
         let store = try PlateStore(path: ":memory:")

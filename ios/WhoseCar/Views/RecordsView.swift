@@ -56,7 +56,10 @@ struct RecordsView: View {
                 }
                 ForEach(rows) { event in
                     Button { select(event) } label: {
-                        Row(event: event, watched: watched[event.plate] != nil)
+                        // 整筆名單傳進去，不是只傳布林：回饋 2026-12-26「紀錄那一頁要同時顯示
+                        // 對映的監控名單的訊息」——鈴鐺只講「這車在名單上」，使用者要的是
+                        // 「是誰的車、怎麼聯絡」，而那正是這一列按進詳情前最想先看到的。
+                        Row(event: event, entry: watched[event.plate])
                     }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing) {
@@ -154,8 +157,9 @@ struct RecordsView: View {
 
     private struct Row: View {
         let event: PlateEvent
-        /// 已在監控名單上：這一列點了會直接進詳情，圖上要講出來。
-        var watched: Bool = false
+        /// 名單上的那一筆。nil = 不在名單上，列上不出現聯絡人與鈴鐺；非 nil 時這一列點了
+        /// 會直接進詳情（`select` 靠同一個判斷），圖與行為來自同一個來源才不會互相矛盾。
+        var entry: WatchedPlate? = nil
 
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {
@@ -164,7 +168,7 @@ struct RecordsView: View {
                         Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
                     }
                     Text(event.plate).font(.headline.monospaced())
-                    if watched {
+                    if entry != nil {
                         Image(systemName: "bell.badge.fill").foregroundStyle(.tint).font(.caption)
                             .accessibilityLabel("已在監控名單")
                     }
@@ -175,6 +179,14 @@ struct RecordsView: View {
                     }
                     Spacer()
                     Text(event.timestamp, style: .time).font(.caption).foregroundStyle(.secondary)
+                }
+                // 聯絡人第二行（姓名・電話・備註）。字串來自 Kit 的 `contactSummary`，和掃描頁
+                // 框上那一行同源；列寬有限時讓電話之後的備註被壓掉，所以 lineLimit(1) 加上
+                // .truncationMode(.tail)（Text 預設值）就够了，姓名與電話排在前段自然留得住。
+                if let entry {
+                    Text(entry.contactSummary)
+                        .font(.footnote).foregroundStyle(.tint)
+                        .lineLimit(1)
                 }
                 HStack(spacing: 6) {
                     Image(systemName: placeIcon)

@@ -149,14 +149,9 @@ final class ScanViewModel {
     }
 
     /// 車號在名單上時要顯示的那一行聯絡人（姓名・電話・備註），不在名單上回 nil。
+    /// 排法住在 Kit 的 `WatchedPlate.contactSummary`，紀錄頁讀同一個來源。
     func contactLine(for plate: String) -> String? {
-        guard let entry = watchCache[plate] else { return nil }
-        let fields: [String?] = [entry.name, entry.phone, entry.note]
-        let parts = fields.compactMap { field -> String? in
-            guard let field, !field.isEmpty else { return nil }
-            return field
-        }
-        return parts.isEmpty ? "已加入監控" : parts.joined(separator: "・")
+        watchCache[plate]?.contactSummary
     }
 
     // MARK: collaborators
@@ -365,6 +360,23 @@ final class ScanViewModel {
         return arguments[index + 1]
     }
 
+    /// `-WhoseCarSeedWatchedRecord <rawPlate>` — 入庫一筆「名單上已有、而且名單那筆有聯絡人」
+    /// 的紀錄。給紀錄頁「每一列顯示對映監控名單的訊息」那條 UI 路徑用（回饋 2026-12-26）：
+    /// 原有的 `-WhoseCarSeedRecord` 刻意不入名單，正好是這條路徑的反面。姓名與電話是固定值，
+    /// UI 測試就按那兩個字找。測試專用；沒有這個參數時什麼都不跑。
+    static let seedWatchedRecordArgument = "-WhoseCarSeedWatchedRecord"
+
+    static var seededWatchedRecordPlate: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: seedWatchedRecordArgument),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// UI 測試查的字串和這裡寫進名單的是同一個來源，改一邊另一邊跟著紅才算數。
+    static let seededContactName = "王小明"
+    static let seededContactPhone = "0912345678"
+
     /// `-WhoseCarWipeData` — 啟動前先把本機資料庫與裁切圖清乾淨，**只給 UI 測試用**。
     ///
     /// 為什麼需要：XCUITest 是重啟 App，不是重裝，容器會一路累積。實測（2026-12-25 的 UI 診斷
@@ -378,10 +390,15 @@ final class ScanViewModel {
     }
 
     /// 存一筆「名單上沒有」的紀錄，走的是和掃描一樣寫進 SQLite 的那條路。
-    func runSeededSighting(rawPlate: String) async {
+    func runSeededSighting(rawPlate: String, withContact: Bool = false) async {
         guard let plate = PlateGrammar.canonical(rawPlate) else {
             statusMessage = "模擬車號不可用：\(rawPlate)"
             return
+        }
+        if withContact {
+            _ = try? await store.watch(WatchedPlate(plate: plate, name: Self.seededContactName,
+                                                    phone: Self.seededContactPhone))
+            await refreshWatchCache()
         }
         let event = PlateEvent(timestamp: Date(), plate: plate, plateRaw: rawPlate,
                                kind: PlateGrammar.layout(of: plate), confidenceFused: 0.82,
