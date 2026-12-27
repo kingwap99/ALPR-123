@@ -22,8 +22,8 @@ The project does not require MQTT, an HA add-on, or a cloud service.
 - Runtime camera switching from the web UI, persisted across restarts.
 - Multi-frame plate voting and a tracked gate line for `enter` / `exit` events; cars that pass by or stop short of the line are recorded as `pass` / `stop`. The web UI switches between "all activity" and "crossings only".
 - SQLite event history and JPEG snapshots with a retention period you can change in the web UI (1–365 days, default 7).
-- Each saved snapshot draws a small reference plate using the bundled TW Plate Sans font, so the OCR result can be compared with the official plate lettering.
-- Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor.
+- Each saved snapshot draws a small reference plate, so the OCR result can be compared with the official plate lettering.
+- Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor. The bundled UI labels are in Traditional Chinese. They are plain HTML strings and can be localized by editing `dashboard.html`.
 - Home Assistant webhook integration with a sample automation, helpers, and webpage panel.
 - Cat sightings are recorded as a clip from the moment they enter the view until they leave.
 
@@ -37,14 +37,6 @@ The project does not require MQTT, an HA add-on, or a cloud service.
 - Any added camera can run its own cat watch in parallel with the active plate camera; toggle it per camera with the 貓偵測 button in the camera settings panel.
 - Native Home Assistant custom integration with config flow, sensors, health entities, and an `alpr_gate_event` bus event.
 - launchd template for macOS and systemd template for Linux.
-
-## Typography
-
-The repository bundles the **TW Plate Sans** family: Regular, Bold, Italic, and Bold Italic. It covers A–Z, small-caps a–z, 0–9, the plate hyphen, and basic punctuation. See [`assets/fonts/README.md`](assets/fonts/README.md) for installation and source notes.
-
-![TW Plate Sans family](assets/fonts/specimen-family.png)
-
-The bundled UI labels are in Traditional Chinese. They are plain HTML strings and can be localized by editing `dashboard.html`.
 
 ## Pipeline
 
@@ -190,7 +182,7 @@ config.example.yaml          annotated example configuration
 requirements.txt             Python dependencies
 deploy/                      launchd, systemd, and installer templates
 scripts/                     macOS installer
-assets/                     icon, icon SVG, and the TW Plate Sans family
+assets/                     icon, icon SVG, fonts
 examples/go2rtc.yaml         go2rtc stream examples
 examples/home_assistant/     webhook automation, helpers, panel notes
 custom_components/alpr_gate/ native Home Assistant integration
