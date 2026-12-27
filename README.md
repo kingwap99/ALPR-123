@@ -25,7 +25,7 @@ The project does not require MQTT, an HA add-on, or a cloud service.
 - Runtime camera switching from the web UI, persisted across restarts.
 - Multi-frame plate voting and a tracked gate line for `enter` / `exit` events; cars that pass by or stop short of the line are recorded as `pass` / `stop`. The web UI switches between "all activity" and "crossings only".
 - SQLite event history and JPEG snapshots with a retention period you can change in the web UI (1–365 days, default 7).
-- Cumulative per-plate appearance tally (`出現統計`): one plate seen many times in a day counts once, and the count keeps growing after old snapshots are pruned.
+- Cumulative per-plate appearance tally with the previous sighting (`出現統計`): one plate seen many times in a day counts once, and the count keeps growing after old snapshots are pruned.
 - Each saved snapshot draws a small reference plate using the bundled TW Plate Sans font, so the OCR result can be compared with the official plate lettering.
 - Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor.
 - Home Assistant webhook integration with a sample automation, helpers, and webpage panel.

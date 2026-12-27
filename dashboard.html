@@ -298,7 +298,7 @@
       <button class="modal-close" id="lwClose" aria-label="關閉">×</button>
       <div class="modal-body">
         <h3 id="lwTitle">LINE 車牌通知</h3>
-        <div class="muted" style="font-size:13px;line-height:1.6">偵測到下方車號時，會把截圖、車主、累計出現次數與文字自動貼到指定的 LINE 群組（透過區網內執行 LINE 桌面版的轉發電腦）。同一車號在冷卻時間內只通知一次；累計次數同一天只計一次。</div>
+        <div class="muted" style="font-size:13px;line-height:1.6">偵測到下方車號時，會把截圖、車主、累計出現次數、上次出現時間與文字自動貼到指定的 LINE 群組（透過區網內執行 LINE 桌面版的轉發電腦）。同一車號在冷卻時間內只通知一次；累計次數同一天只計一次。</div>
         <div class="lw-field">
           <label class="lw-switch"><input type="checkbox" id="lwEnabled"> 啟用 LINE 通知</label>
           <span style="flex:1"></span>
@@ -436,6 +436,7 @@
       const parts = [];
       if (index > 0) parts.push('<span class="badge count">第 ' + index + ' 次出現</span>');
       else if (total > 0) parts.push('<span class="badge count">累計 ' + total + ' 次</span>');
+      if (ev.previous_appearance) parts.push('<span>上次出現 ' + esc(fmtTime(ev.previous_appearance)) + '</span>');
       if (ev.owner) parts.push('<span>車主 ' + esc(ev.owner) + '</span>');
       return parts.join(' ');
     }
@@ -929,6 +930,7 @@
     function lwRowHtml(w) {
       const meta = [];
       if (Number(w.appearances) > 0) meta.push('累計出現 ' + Number(w.appearances) + ' 次（單日計一次）');
+      if (w.last_appearance) meta.push('上次出現 ' + fmtTime(w.last_appearance));
       if (w.last_sent_at) meta.push('上次通知 ' + fmtTime(w.last_sent_at));
       if (w.next_allowed_at) meta.push('下次可通知 ' + fmtTime(w.next_allowed_at));
       return '<div class="lw-row">' +
@@ -1090,7 +1092,7 @@
         box.innerHTML = rows.map((row) => '<div class="stats-row">' +
           '<span class="sp">' + esc(fmtPlate(row.plate)) + '</span>' +
           (row.owner ? '<span>車主 ' + esc(row.owner) + '</span>' : '') +
-          '<span class="when">最近 ' + esc(row.last_day || '—') + '</span>' +
+          '<span class="when">上次出現 ' + esc(fmtTime(row.last_seen || row.last_day)) + '</span>' +
           '<span class="n">' + Number(row.appearances || 0) + ' 次</span></div>').join('');
       } catch (e) {
         box.innerHTML = '<span class="muted">統計載入失敗，請確認服務是否正常。</span>';

@@ -81,6 +81,7 @@ All filters are optional. `limit` is capped at 200. The response is:
       "test": false,
       "appearance_index": 3,
       "appearances": 5,
+      "previous_appearance": "2026-10-21T18:04:11+08:00",
       "owner": "陳先生"
     }
   ],
@@ -90,8 +91,9 @@ All filters are optional. `limit` is capped at 200. The response is:
 ```
 
 `appearance_index` is which day of that plate the row falls on and `appearances` is
-where its tally stands today; both come from `/api/appearances`. `owner` is the name
-on the LINE watch list, empty when the plate is not watched.
+where its tally stands today; both come from `/api/appearances`. `previous_appearance` is the sighting immediately before that row, taken from the newer
+of the event history and the day tally. `owner` is the name on the LINE watch list,
+empty when the plate is not watched.
 
 ## Appearances
 
@@ -107,6 +109,7 @@ GET /api/appearances?plate=AB&limit=200
       "appearances": 5,
       "first_day": "2026-10-02",
       "last_day": "2026-10-22",
+      "last_seen": "2026-10-22T07:01:44+08:00",
       "owner": "陳先生"
     }
   ],
