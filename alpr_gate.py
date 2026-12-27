@@ -44,6 +44,10 @@ SNAPSHOT_RE = re.compile(r"^[A-Za-z0-9._-]+\.jpg$")
 CLIP_RE = re.compile(r"^[A-Za-z0-9._-]+\.mp4$")
 VEHICLE_LABELS = {"car", "truck", "bus"}
 EVENT_DIRECTIONS = ("enter", "exit", "pass", "stop", "cat", "unknown")
+# Store rows kept for things that are not cars; they never build a tally.
+NON_CAR_PLATES = ("UNKNOWN", "CAT")
+# How an appearance count is worded inside a LINE message.
+LINE_WATCH_TALLY = "累計出現：第 {appearances} 次（單日計一次）\n"
 ASSET_DIR = Path(__file__).with_name("assets")
 PLATE_FONT_PATH = ASSET_DIR / "fonts" / "TWPlateSans-Bold.ttf"
 # Measured on real plates: character pitch is about 0.53 x cap height, which is
@@ -291,7 +295,15 @@ class LineWatch:
             last = float(self.state["last_sent"].get(key) or 0.0)
             return (time.time() - last) >= cooldown
 
-    def maybe_notify(self, plate: str, direction: str, confidence: float, camera_label: str, snapshot: Optional[Path]) -> None:
+    def maybe_notify(
+        self,
+        plate: str,
+        direction: str,
+        confidence: float,
+        camera_label: str,
+        snapshot: Optional[Path],
+        appearances: int = 0,
+    ) -> None:
         key = normalize_plate(plate)
         if direction not in LINE_WATCH_DIRECTION_LABELS or not key:
             return
@@ -316,9 +328,11 @@ class LineWatch:
                     image_b64 = base64.b64encode(snapshot.read_bytes()).decode("ascii")
                 except Exception as exc:
                     LOG.warning("line watch could not read snapshot: %s", exc)
+            tally = LINE_WATCH_TALLY.format(appearances=appearances) if appearances > 0 else ""
             text = (
                 f"🚗 監控車牌 {format_plate_display(key)} {LINE_WATCH_DIRECTION_LABELS[direction]}\n"
                 f"車主：{matches[0]['owner'] or '未設定'}\n"
+                f"{tally}"
                 f"鏡頭：{camera_label}\n"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"信心：{confidence:.2f}"
@@ -361,6 +375,7 @@ class LineWatch:
         confidence: float,
         camera_label: str,
         image_bytes: bytes,
+        appearances: int = 0,
     ) -> bool:
         """Queue a message as soon as the plate is confirmed.
 
@@ -385,9 +400,11 @@ class LineWatch:
                 LOG.info("line watch %s skipped (cooldown %.1fh)", key, cooldown / 3600.0)
                 return False
             self.state["last_sent"][key] = now
+            tally = LINE_WATCH_TALLY.format(appearances=appearances) if appearances > 0 else ""
             text = (
                 f"🚗 監控車牌 {format_plate_display(key)} 出現\n"
                 f"車主：{matches[0]['owner'] or '未設定'}\n"
+                f"{tally}"
                 f"鏡頭：{camera_label}\n"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"信心：{confidence:.2f}"
@@ -409,7 +426,9 @@ class LineWatch:
         LOG.info("line watch queued %s -> %s (first seen)", key, ", ".join(w["chat"] for w in matches))
         return True
 
-    def test_notify(self, plate: str, snapshot: Optional[Path] = None) -> dict[str, Any]:
+    def test_notify(
+        self, plate: str, snapshot: Optional[Path] = None, appearances: int = 0
+    ) -> dict[str, Any]:
         """Queue a test message, bypassing the cooldown."""
         key = normalize_plate(plate)
         with self.lock:
@@ -422,10 +441,12 @@ class LineWatch:
             if snapshot is not None and snapshot.is_file():
                 import base64
                 image_b64 = base64.b64encode(snapshot.read_bytes()).decode("ascii")
+            tally = LINE_WATCH_TALLY.format(appearances=appearances) if appearances > 0 else ""
             text = (
                 f"✅ ALPR LINE 通知測試\n"
                 f"監控車牌：{format_plate_display(key)}\n"
                 f"車主：{matches[0]['owner'] or '未設定'}\n"
+                f"{tally}"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}"
             )
             job_ids = []
@@ -446,6 +467,11 @@ class LineWatch:
                     "test": True,
                 })
         return {"queued": len(job_ids), "jobs": job_ids}
+
+    def owner_map(self) -> dict[str, str]:
+        """Owner names from the watch list, keyed by normalized plate."""
+        with self.lock:
+            return {w["plate"]: w["owner"] for w in self.state["watches"] if w.get("owner")}
 
     def _record_history(self, job: dict[str, Any], ok: bool, error: str) -> None:
         entry = {
@@ -1936,7 +1962,22 @@ class Store:
                 payload TEXT
             )"""
         )
+        # One row per plate per calendar day, so "how many times has this plate
+        # shown up" is a row count and a plate seen twenty times in one day
+        # still adds exactly one.
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS plate_days (
+                plate TEXT NOT NULL,
+                day TEXT NOT NULL,
+                first_ts TEXT NOT NULL,
+                last_ts TEXT NOT NULL,
+                PRIMARY KEY (plate, day)
+            )"""
+        )
         self.conn.commit()
+        # Seed from the stored events so an upgrade does not restart every
+        # count at zero.
+        self.backfill_plate_days()
 
     def add(self, ts: str, plate: str, direction: str, confidence: float, snapshot: str, payload: dict[str, Any]) -> None:
         with self.lock:
@@ -1951,6 +1992,72 @@ class Store:
         with self.lock:
             row = self.conn.execute("SELECT COUNT(*) FROM events WHERE ts LIKE ?", (f"{day}%",)).fetchone()
         return int(row[0]) if row else 0
+
+    def record_sighting(self, plate: str, ts: str) -> int:
+        """Book one appearance for the day and return how many days it totals."""
+        key = normalize_plate(plate)
+        day = (ts or "")[:10]
+        if not key or key in NON_CAR_PLATES or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return 0
+        with self.lock:
+            self.conn.execute(
+                """INSERT INTO plate_days (plate, day, first_ts, last_ts) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(plate, day) DO UPDATE SET last_ts = excluded.last_ts""",
+                (key, day, ts, ts),
+            )
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM plate_days WHERE plate = ?", (key,)
+            ).fetchone()
+            self.conn.commit()
+        return int(row[0]) if row else 0
+
+    def appearance_count(self, plate: str) -> int:
+        """How many days this plate has ever been seen on."""
+        key = normalize_plate(plate)
+        if not key:
+            return 0
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) FROM plate_days WHERE plate = ?", (key,)
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def appearance_totals(self, plate: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        """Every plate with a count, biggest first."""
+        where = ""
+        params: list[Any] = []
+        if plate:
+            where = "WHERE plate LIKE ?"
+            params.append(f"%{plate}%")
+        with self.lock:
+            rows = self.conn.execute(
+                f"""SELECT plate, COUNT(*), MIN(day), MAX(day) FROM plate_days {where}
+                    GROUP BY plate ORDER BY COUNT(*) DESC, MAX(day) DESC LIMIT ?""",
+                (*params, max(1, min(500, limit))),
+            ).fetchall()
+        return [
+            {
+                "plate": row[0],
+                "appearances": int(row[1]),
+                "first_day": row[2],
+                "last_day": row[3],
+            }
+            for row in rows
+        ]
+
+    def backfill_plate_days(self) -> int:
+        """Copy day-by-day history out of the event rows into the tally."""
+        marks = ",".join("?" for _ in NON_CAR_PLATES)
+        with self.lock:
+            cur = self.conn.execute(
+                f"""INSERT OR IGNORE INTO plate_days (plate, day, first_ts, last_ts)
+                    SELECT plate, substr(ts, 1, 10), MIN(ts), MAX(ts) FROM events
+                    WHERE length(ts) >= 10 AND plate NOT IN ({marks})
+                    GROUP BY plate, substr(ts, 1, 10)""",
+                NON_CAR_PLATES,
+            )
+            self.conn.commit()
+        return int(cur.rowcount or 0)
 
     def list_events(
         self,
@@ -1974,8 +2081,15 @@ class Store:
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         with self.lock:
             total_row = self.conn.execute(f"SELECT COUNT(*) FROM events{clause}", params).fetchone()
+            # appearance_index is which day of that plate the row falls on and
+            # appearances is where its count stands today; both read plate_days,
+            # whose rows are kept past the event retention window.
             rows = self.conn.execute(
-                f"SELECT id, ts, plate, direction, confidence, snapshot, payload FROM events{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+                f"""SELECT e.id, e.ts, e.plate, e.direction, e.confidence, e.snapshot, e.payload,
+                           (SELECT COUNT(*) FROM plate_days pd
+                             WHERE pd.plate = e.plate AND pd.day <= substr(e.ts, 1, 10)),
+                           (SELECT COUNT(*) FROM plate_days pd WHERE pd.plate = e.plate)
+                    FROM events e{clause} ORDER BY e.id DESC LIMIT ? OFFSET ?""",
                 (*params, limit, offset),
             ).fetchall()
         events: list[dict[str, Any]] = []
@@ -1998,11 +2112,16 @@ class Store:
                     "clip_url": f"/clips/{payload['clip']}" if payload.get("clip") else "",
                     "test": bool(payload.get("test")),
                     "snow": bool(payload.get("snow")),
+                    "appearance_index": int(row[7] or 0),
+                    "appearances": int(row[8] or 0),
                 }
             )
         return events, int(total_row[0]) if total_row else 0
 
     def prune(self, days: int) -> None:
+        # Only the event rows and their screenshots age out. plate_days is left
+        # alone on purpose: the count of days a plate has appeared is meant to
+        # keep growing after the pictures are gone.
         cutoff = (now_local() - timedelta(days=days)).isoformat()
         with self.lock:
             self.conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
@@ -2675,6 +2794,9 @@ class Service:
     def _on_event(self, plate: str, direction: str, confidence: float, track: Track, frame: np.ndarray) -> None:
         seen_at = iso_now()
         snapshot = self._save_snapshot(frame, track, plate, direction, confidence)
+        # Book the visit before anything reads the count, so the message and the
+        # row both report the appearance they belong to.
+        appearances = self.store.record_sighting(plate, seen_at)
         snapshot_url = ""
         if snapshot and self.cfg.ha.public_base_url:
             snapshot_url = f"{self.cfg.ha.public_base_url}/snapshots/{snapshot.name}"
@@ -2682,6 +2804,7 @@ class Service:
             "event": direction,
             "plate": plate,
             "confidence": round(confidence, 4),
+            "appearances": appearances,
             "camera": self.camera_cfg.name,
             "snapshot": snapshot_url,
             "seen_at": seen_at,
@@ -2692,12 +2815,15 @@ class Service:
             self.status["last_event"] = direction
             self.status["last_seen"] = seen_at
             self.status["last_snapshot"] = snapshot_url or None
+            self.status["last_appearances"] = appearances
             self.status["events_today"] = self.store.count_today() + 1
         self.store.add(seen_at, plate, direction, confidence, snapshot.name if snapshot else "", payload)
         LOG.info("event %s %s conf=%.3f track=%s", direction, plate, confidence, track.id)
         self._post_webhook(payload)
         try:
-            self.line_watch.maybe_notify(plate, direction, confidence, self.profile.label, snapshot)
+            self.line_watch.maybe_notify(
+                plate, direction, confidence, self.profile.label, snapshot, appearances
+            )
         except Exception as exc:
             LOG.warning("line watch notify failed: %s", exc)
 
@@ -2706,7 +2832,12 @@ class Service:
         try:
             if not track.shot:
                 return
-            if self.line_watch.notify_first_seen(plate, confidence, self.profile.label, track.shot):
+            # The car really is here, so the day is booked whether or not the
+            # message goes out inside its cooldown.
+            appearances = self.store.record_sighting(plate, iso_now())
+            if self.line_watch.notify_first_seen(
+                plate, confidence, self.profile.label, track.shot, appearances
+            ):
                 LOG.info("line watch first-seen notify %s conf=%.3f", plate, confidence)
         except Exception as exc:
             LOG.warning("line watch first-seen notify failed: %s", exc)
@@ -3198,7 +3329,10 @@ def create_app(service: Service) -> FastAPI:
     @app.get("/api/line-watch")
     def get_line_watch(request: Request):
         svc: Service = request.app.state.service
-        return svc.line_watch.settings()
+        data = svc.line_watch.settings()
+        for entry in data.get("watches", []):
+            entry["appearances"] = svc.store.appearance_count(str(entry.get("plate") or ""))
+        return data
 
     @app.post("/api/line-watch")
     def save_line_watch(payload: dict[str, Any], request: Request):
@@ -3216,7 +3350,9 @@ def create_app(service: Service) -> FastAPI:
             raise HTTPException(status_code=400, detail="missing plate")
         snapshot = svc.last_snapshot_path if payload.get("with_snapshot") else None
         try:
-            return svc.line_watch.test_notify(plate, snapshot)
+            return svc.line_watch.test_notify(
+                plate, snapshot, appearances=svc.store.appearance_count(plate)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3254,7 +3390,20 @@ def create_app(service: Service) -> FastAPI:
         direction = direction if direction in EVENT_DIRECTIONS else ""
         day = date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else ""
         rows, total = svc.store.list_events(limit=limit, offset=offset, plate=plate, direction=direction, day=day)
+        owners = svc.line_watch.owner_map()
+        for row in rows:
+            row["owner"] = owners.get(normalize_plate(str(row.get("plate") or "")), "")
         return {"events": rows, "total": total, "server_time": iso_now()}
+
+    @app.get("/api/appearances")
+    async def appearances(request: Request, plate: str = "", limit: int = 200):
+        svc: Service = request.app.state.service
+        plate = normalize_plate(plate)[:16]
+        rows = svc.store.appearance_totals(plate=plate, limit=limit)
+        owners = svc.line_watch.owner_map()
+        for row in rows:
+            row["owner"] = owners.get(row["plate"], "")
+        return {"plates": rows, "server_time": iso_now()}
 
     @app.get("/health")
     async def health(request: Request):

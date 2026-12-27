@@ -78,13 +78,46 @@ All filters are optional. `limit` is capped at 200. The response is:
       "confidence": 0.998,
       "snapshot": "example.jpg",
       "snapshot_url": "/snapshots/example.jpg",
-      "test": false
+      "test": false,
+      "appearance_index": 3,
+      "appearances": 5,
+      "owner": "陳先生"
     }
   ],
   "total": 1,
   "server_time": "2026-10-22T12:00:01+08:00"
 }
 ```
+
+`appearance_index` is which day of that plate the row falls on and `appearances` is
+where its tally stands today; both come from `/api/appearances`. `owner` is the name
+on the LINE watch list, empty when the plate is not watched.
+
+## Appearances
+
+```http
+GET /api/appearances?plate=AB&limit=200
+```
+
+```json
+{
+  "plates": [
+    {
+      "plate": "AB1234",
+      "appearances": 5,
+      "first_day": "2026-10-02",
+      "last_day": "2026-10-22",
+      "owner": "陳先生"
+    }
+  ],
+  "server_time": "2026-10-22T12:00:01+08:00"
+}
+```
+
+A plate is booked once per calendar day, however many times it is read that day, so
+`appearances` is the number of days it has shown up. The tally lives in its own table
+and outlives the event retention window: pruning old rows and snapshots never resets
+a count. `UNKNOWN` crossings and cat clips are not counted.
 
 ## Images
 

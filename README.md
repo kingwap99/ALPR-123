@@ -25,6 +25,7 @@ The project does not require MQTT, an HA add-on, or a cloud service.
 - Runtime camera switching from the web UI, persisted across restarts.
 - Multi-frame plate voting and a tracked gate line for `enter` / `exit` events; cars that pass by or stop short of the line are recorded as `pass` / `stop`. The web UI switches between "all activity" and "crossings only".
 - SQLite event history and JPEG snapshots with a retention period you can change in the web UI (1–365 days, default 7).
+- Cumulative per-plate appearance tally (`出現統計`): one plate seen many times in a day counts once, and the count keeps growing after old snapshots are pruned.
 - Each saved snapshot draws a small reference plate using the bundled TW Plate Sans font, so the OCR result can be compared with the official plate lettering.
 - Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor.
 - Home Assistant webhook integration with a sample automation, helpers, and webpage panel.
@@ -145,6 +146,7 @@ An optional `panel_iframe` snippet is included in `examples/home_assistant/panel
 | GET | `/health` | 200 when the worker has a fresh frame, otherwise 503 |
 | GET | `/status` | Camera, frame age, last event, motion value |
 | GET | `/api/events` | History with `limit`, `offset`, `plate`, `direction`, `date` |
+| GET | `/api/appearances` | Per-plate appearance counts, one per calendar day |
 | GET | `/api/cameras` | Camera list and active camera |
 | POST | `/api/cameras/{id}` | Switch active camera |
 | GET | `/api/go2rtc/streams` | go2rtc stream list for the camera panel (credentials stripped) |
