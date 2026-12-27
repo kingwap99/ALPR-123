@@ -1,207 +1,82 @@
-# ALPR-123
+# 誰的車 / Whose Car? — iPhone 車牌掃描器
 
-<p align="center"><img src="assets/icon-256.png" width="144" alt="ALPR-123 icon"></p>
+<p align="center"><img src="ios/WhoseCar/Assets.xcassets/AppIcon.appiconset/icon-1024.png" width="128" alt="誰的車 app icon"></p>
 
-A small, self-hosted license plate recognition service for a fixed camera. It is designed for Home Assistant automations such as opening a garage door when a known vehicle arrives.
+把手機對準車牌，離線讀出車號、存下時間與地點；車號在監控名單上時立刻顯示
+姓名、電話與備註。全程在本機處理，沒有伺服器、不上雲。
 
-**Installation:** [English](docs/INSTALL.md) | [繁體中文](docs/INSTALL.zh-TW.md)
-**iOS app spec — 誰的車 / Whose Car? (zh-TW):** [docs/IOS_APP_SPEC.zh-TW.md](docs/IOS_APP_SPEC.zh-TW.md)
-**iOS OCR spike results:** [scripts/ios_spike/README.md](scripts/ios_spike/README.md)
-**iOS app itself (handheld, offline):** [ios/](ios/) — commands in [ios/README.md](ios/README.md)
+- 規格（zh-TW）：[docs/IOS_APP_SPEC.zh-TW.md](docs/IOS_APP_SPEC.zh-TW.md)
+- 建置與測試指令：[ios/README.md](ios/README.md)
+- 上架進度與卡關清單：[docs/APP_STORE_SUBMISSION.zh-TW.md](docs/APP_STORE_SUBMISSION.zh-TW.md)
+- 第一輪 OCR 量測（spike）：[scripts/ios_spike/README.md](scripts/ios_spike/README.md)
 
-**對話索引（合併查閱）：** [docs/CONVERSATIONS.zh-TW.md](docs/CONVERSATIONS.zh-TW.md)
+## 這個 repo 和 ALPR-123 的關係
 
-## Why this exists
+本 repo 從 [kingwap99/ALPR-123](https://github.com/kingwap99/ALPR-123)（固定式相機的
+自架車牌辨識服務）長出來，保留完整 git 歷史。**App 是獨立產品**：規格決策 D-5 明確
+規定它不跟 ALPR-123／Home Assistant 同步。根目錄的 `alpr_gate.py`、`dashboard.html`、
+`custom_components/`、`deploy/` 等是那一套服務的程式碼，和 app 共用這支分支的提交
+歷史；要讀固定式相機那套請看 [ALPR-123 的 README](https://github.com/kingwap99/ALPR-123)。
+本頁以下只講 app。
 
-Running a full ALPR model against every frame of a 15 fps camera is wasteful on a small host. ALPR-123 uses a vehicle-first pipeline at 2 fps, a motion gate, optional per-camera ROI, multi-frame plate voting, and a tracked gate line. It then sends one small JSON event to Home Assistant over a webhook.
+## 功能（規格 §3 P0，全部完成）
 
-The project does not require MQTT, an HA add-on, or a cloud service.
+| 功能 | 說明 |
+|---|---|
+| 離線辨識 | Apple Vision OCR，四種車牌版式含機車牌（`A12-3456`）；預設 `.fast`（p50 15.8ms） |
+| 即時疊層 | 車牌框＋讀取標註；監控中的車牌，框上直接顯示聯絡人第二行 |
+| 多幀鎖定 | 數票一致才入庫，入庫時震動回饋；鎖定後 5 秒內可撤銷（`LockPolicy.revokeWindow`） |
+| 監控名單 | 車號＋姓名／電話／備註，命中時本地通知（含靜默時段與「為什麼沒響」說明） |
+| 紀錄 | 每筆留裁切圖＋完整畫面＋定位（座標離線存、地址上線補檔），可搜尋／標星／刪除 |
+| 紀錄與名單連動 | 紀錄列與掃描框顯示同一行聯絡人；陌生車號點紀錄可直接加入監控 |
+| 匯出 | CSV／JSON（UTF-8 BOM、CRLF）與單筆分享 |
+| 診斷 | 每階段延遲 p50/p95、框級拒因日誌，設定頁可查看 |
 
-## Features
-
-- Vehicle detection followed by plate detection and OCR (`fast-alpr`).
-- Motion gate so models are skipped when nothing changes.
-- Optional normalized ROI per camera; motion and detection ignore everything outside the ROI, and the area is outlined on the live view.
-- Runtime camera switching from the web UI, persisted across restarts.
-- Multi-frame plate voting and a tracked gate line for `enter` / `exit` events; cars that pass by or stop short of the line are recorded as `pass` / `stop`. The web UI switches between "all activity" and "crossings only".
-- SQLite event history and JPEG snapshots with a retention period you can change in the web UI (1–365 days, default 7).
-- Cumulative per-plate appearance tally with the previous sighting (`出現統計`): one plate seen many times in a day counts once, and the count keeps growing after old snapshots are pruned.
-- Each saved snapshot draws a small reference plate using the bundled TW Plate Sans font, so the OCR result can be compared with the official plate lettering.
-- Built-in web UI: live camera, last event, searchable history, image modal, and ROI editor.
-- Home Assistant webhook integration with a sample automation, helpers, and webpage panel.
-- Cat sightings are recorded as a clip from the moment they enter the view until they leave.
-- Any added camera can run its own cat watch in parallel with the active plate camera; toggle it per camera with the 貓偵測 button in the camera settings panel.
-- Native Home Assistant custom integration with config flow, sensors, health entities, and an `alpr_gate_event` bus event.
-- launchd template for macOS and systemd template for Linux.
-
-## Typography
-
-The repository bundles the **TW Plate Sans** family: Regular, Bold, Italic, and Bold Italic. It covers A–Z, small-caps a–z, 0–9, the plate hyphen, and basic punctuation. See [`assets/fonts/README.md`](assets/fonts/README.md) for installation and source notes.
-
-![TW Plate Sans family](assets/fonts/specimen-family.png)
-
-The bundled UI labels are in Traditional Chinese. They are plain HTML strings and can be localized by editing `dashboard.html`.
-
-## Pipeline
+## 倉庫結構（app 視角）
 
 ```text
-RTSP 2 fps -> optional ROI -> motion gate -> vehicle detector
-           -> vehicle crop -> fast-alpr -> multi-frame vote
-           -> tracked gate line -> enter/exit event
-           -> SQLite + JPEG snapshot -> HA webhook
+ios/
+  project.yml          XcodeGen spec——.xcodeproj 是產生的，不要手改
+  WhoseCar/            app target：相機、UI、權限（Swift 6、iOS 18、arm64）
+  WhoseCarKit/         SwiftPM package：文法、修補、閘門、名單策略、儲存、匯出
+                       所有「這是車號嗎」「值得存嗎」「要響嗎」的規則都在這裡，
+                       用 swift test 就能在 Mac 上重跑
+  WhoseCarTests/       iOS unit tests（真 fixture 走 app 管線）
+  WhoseCarUITests/     XCUITest smoke（分頁、名單、設定、小螢幕回歸）
+tools/                 截圖量測、fixture 產生、ASC API 等工具腳本
+docs/                  規格、上架文件（含 ALPR-123 時期的共用工務）
 ```
 
-Vehicle detection is the first model because full-frame plate detection misses small plates. The plate detector runs only on vehicle crops.
-
-## Requirements
-
-- Python 3.10–3.13 and `ffmpeg`.
-- macOS on Apple Silicon (tested) or Linux with a CPU/GPU supported by ONNX Runtime.
-- An RTSP source. A `go2rtc` instance is recommended because it can expose a low-rate ALPR stream and a smooth live stream.
-- Home Assistant if you want webhook automations.
-
-The default models are downloaded on first run and cached under `~/.cache/open-image-models` and `~/.cache/fast-plate-ocr`.
-
-## Quick start
+## 快速開始
 
 ```sh
-git clone https://github.com/kingwap99/ALPR-123.git
-cd ALPR-123
-
-/opt/homebrew/bin/python3.11 -m venv venv
-venv/bin/pip install -U pip
-venv/bin/pip install -r requirements.txt
-
-cp config.example.yaml config.yaml
-chmod 600 config.yaml
-# Edit config.yaml: RTSP URLs, camera labels, live URLs, webhook URL.
-
-venv/bin/python alpr_gate.py --config config.yaml --dry-run
+# 需要 Xcode 16+（Swift 6）與 iOS 18 實機或模擬器
+cd ios/WhoseCarKit && swift test          # Kit：124 tests / 26 suites
+cd ios && xcodegen generate               # 異動檔案清單後要重跑
+cd ios && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
 ```
 
-Open `http://ALPR_HOST:8099/`. Select a camera, draw its ROI with **Detection area**, and confirm that the live view and event history work before enabling automations.
+完整指令（TestFlight 歸檔上傳、shot-ocr 截圖反查、app icon 產生等）在
+[ios/README.md](ios/README.md)。
 
-The first RTSP frame can take 10–30 seconds while ffmpeg waits for a keyframe. Health checks return 503 until the first frame is available.
+## 發行方式
 
-## Camera model
+目前走 TestFlight（`com.kingwap99.whosecar`）。App Store 正式上架卡在兩項授權
+（規格 §12.3）：TW Plate Sans 字型的再散佈條款、ONNX 路徑的模型權重授權。
+P0 的 Vision 路徑不依賴它們，TestFlight 不受影響。
 
-Each camera has its own RTSP source, resolution, line, direction, live URL, and optional ROI. Camera IDs are arbitrary; they must match the go2rtc stream names in your configuration.
+## 證據文化
 
-The UI selector switches immediately. Programmatic selector updates during page load are guarded, so reloading the page does not send an accidental switch request. The service stops the current capture, starts the selected one, resets the tracker, and persists the choice in `active_camera.json`. The models stay loaded.
-
-The **Camera settings** panel lists every go2rtc stream on the same host (proxied through `/api/go2rtc/streams`, credentials stripped). **Test** runs ffprobe against `rtsp://<go2rtc>:8554/<name>`; only a stream that answers can be **Added**. UI-added cameras live in a `cameras.json` overlay next to the database, so `config.yaml` stays the factory baseline, and they survive restarts. They can be removed from the same panel; their history is kept. The ROI editor also drags the pink gate line and picks the enter direction, saved per camera via `/api/cameras/{id}/gate`.
-
-Recommended setup:
-
-- `garage` / test camera: 960×960, 2 fps ALPR stream, car parked in a known place.
-- `driveway` / production camera: 1920×1080, 2 fps ALPR stream, `enter_direction: down` (adjust after a real pass).
-- A separate 15 fps live stream for the web UI. It is only consumed while the UI is open.
-
-## ROI
-
-ROI is a normalized rectangle `{x, y, width, height}` in `0..1` coordinates. It is applied before the motion gate and vehicle detector. This reduces the number of model runs caused by unrelated motion. It does not reduce H.264 decoding cost; if CPU remains high, lower the ALPR stream resolution or crop in ffmpeg before the raw output.
-
-The gate line is specified in full-frame coordinates and automatically adjusted to the ROI crop. Keep the line inside the ROI.
-
-## Configuration highlights
-
-- `cameras`: per-camera source, line, direction, live URL, optional ROI.
-- `active_camera`: initial camera on first start; the UI persists the latest selection in `active_camera.json`.
-- `plates.allow`: optional strict allowlist. An empty list means observe all plates; Home Assistant can still filter.
-- `ha.webhook_url`: Home Assistant webhook URL. Leave empty for dry-run mode.
-- `storage.data_dir`: SQLite database and snapshots. The default is `~/Library/Application Support/alpr-gate` on macOS.
-
-See `config.example.yaml` for all fields.
-
-## Home Assistant
-
-### Native integration (recommended)
-
-Copy `custom_components/alpr_gate` into the Home Assistant configuration directory, restart HA, then open **Settings → Devices & Services → Add Integration → ALPR-123** and enter the ALPR host and port (default `8099`).
-
-The integration creates last-plate, last-event, last-seen, events-today, camera, confidence, camera-online, and service-online entities. It fires `alpr_gate_event` with `direction`, `plate`, `plate_normalized`, `confidence`, `camera`, `snapshot`, and `seen_at`. When Home Assistant has an internal URL, the integration also registers its webhook with the ALPR service automatically; otherwise it polls status/history every five seconds.
-
-Use `examples/home_assistant/integration_automation.yaml` for an event-triggered automation.
-
-### Webhook automation (optional)
-
-The older webhook trigger plus helpers remains supported:
-
-1. Create a long random webhook ID in Home Assistant.
-2. Add the automation in `examples/home_assistant/automation.yaml`.
-3. Add the helpers in `examples/home_assistant/helpers.yaml`.
-4. Set `ha.webhook_url` to `http://HOME_ASSISTANT_HOST:8123/api/webhook/<id>`.
-5. Use `local_only: true` on the webhook trigger and keep the service on a trusted LAN.
-
-The sample automation updates helpers, creates a persistent notification, and optionally pulses a garage-door relay only when the event came from the production camera and the door contact says closed.
-
-To put the web UI in the HA sidebar, create a **Webpage panel** dashboard pointing to `http://ALPR_HOST:8099/` (Settings → Dashboards → Add dashboard → Webpage panel). The panel is LAN HTTP; a remote HTTPS HA session may block the embedded HTTP iframe.
-
-An optional `panel_iframe` snippet is included in `examples/home_assistant/panel_iframe.yaml`.
-
-## API
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | 200 when the worker has a fresh frame, otherwise 503 |
-| GET | `/status` | Camera, frame age, last event, motion value |
-| GET | `/api/events` | History with `limit`, `offset`, `plate`, `direction`, `date` |
-| GET | `/api/appearances` | Per-plate appearance counts, one per calendar day |
-| GET | `/api/cameras` | Camera list and active camera |
-| POST | `/api/cameras/{id}` | Switch active camera |
-| GET | `/api/go2rtc/streams` | go2rtc stream list for the camera panel (credentials stripped) |
-| POST | `/api/cameras/test` | Probe one go2rtc stream with ffprobe before adding it |
-| POST | `/api/cameras` | Add a monitored camera from the UI overlay |
-| POST | `/api/cameras/{id}/remove` | Remove a UI-added camera (history is kept) |
-| POST | `/api/cameras/{id}/gate` | Set the gate line position and enter direction |
-| POST | `/api/cameras/{id}/roi` | Set or clear a normalized ROI |
-| POST | `/api/integration/webhook` | Register the HA integration webhook |
-| DELETE | `/api/integration/webhook` | Clear the HA integration webhook |
-| GET | `/snapshots/{name}` | Event JPEG |
-| GET | `/last.jpg` | Last saved event JPEG |
-
-The webhook payload is:
-
-```json
-{
-  "event": "enter",
-  "plate": "AB1234",
-  "confidence": 0.998,
-  "camera": "driveway",
-  "snapshot": "http://ALPR_HOST:8099/snapshots/20261022-120000-1-AB1234-enter.jpg",
-  "seen_at": "2026-10-22T12:00:00+08:00",
-  "track_id": 1
-}
-```
-
-## Security
-
-The API and snapshots have no built-in authentication. Bind the service to a trusted LAN, do not port-forward it, and keep `config.yaml` at mode `600` because it contains RTSP credentials and the webhook secret. License plate recognition can be spoofed with a photo; do not make a garage door depend on OCR alone. Use a door contact, a manual enable switch, time windows, and a physical safety device.
-
-## Repository layout
-
-```text
-alpr_gate.py                 service and web API
-dashboard.html               web UI
-config.example.yaml          annotated example configuration
-requirements.txt             Python dependencies
-deploy/                      launchd, systemd, and installer templates
-scripts/                     macOS installer
-assets/                     icon, icon SVG, and the TW Plate Sans family
-examples/go2rtc.yaml         go2rtc stream examples
-examples/home_assistant/     webhook automation, helpers, panel notes
-custom_components/alpr_gate/ native Home Assistant integration
-docs/                        installation, architecture, API
-ios/                         the 誰的車 / Whose Car? iPhone app (Swift 6 + WhoseCarKit)
-tools/                       one-off spikes: ONNX inspection, CoreML conversion, plate renders
-scripts/ios_spike/           round-one OCR measurements behind the iOS spec
-```
+每個閾值都附量測來源：聚焦閘門 `0.15` 是在車牌框內量的；`.fast`／`.accurate` 的框
+幾高校準（0.66/0.42 對 0.70/0.46）來自 14 個 fixture；快門走全圖 OCR 是因為預裁讓
+可用率從 93% 掉到 7%。使用者實機（iPhone 13 Pro、iPhone XS）的回報一律先用他自己的
+影片與截圖重現再修——標註在窄框換行、小螢幕加大字級把底部按鈕推出螢幕，都是這樣
+抓出來並釘進回歸測試的。完整清單見 [ios/README.md](ios/README.md) 的
+「What is measured, not assumed」。
 
 ## License
 
-MIT. `fast-alpr`, `open-image-models`, and their model licenses are separate; review their upstream terms before redistribution.
-
-The iOS app's shipping path uses Apple Vision only, so it bundles no third-party model weights.
-The `fast-alpr` weights used by the ONNX spike are a separate question and stay unlicensed for
-redistribution until upstream answers (spec §12.3) — that path is not in the P0 app, and
-`tools/convert.py` currently fails to build either `.mlpackage` (spec §12.4).
+MIT。App 出貨路徑只用 Apple Vision，不附帶任何第三方模型權重；`fast-alpr` 權重的
+再散佈授權仍未確定（規格 §12.3），該路徑不在 P0 app 裡。TW Plate Sans
+（`assets/fonts/`）為非官方重繪字型，上架前需確認上游條款。

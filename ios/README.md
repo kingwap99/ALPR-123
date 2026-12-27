@@ -1,8 +1,13 @@
 # Whose Car? (誰的車) — iOS app
 
-iPhone-only plate scanner for the ALPR-123 project. Route A of
+iPhone-only plate scanner. Route A of
 [`docs/IOS_APP_SPEC.zh-TW.md`](../docs/IOS_APP_SPEC.zh-TW.md): handheld, fully offline,
 no server, no Home Assistant sync. Requirements D-3…D-9 in that spec are implemented here.
+
+The project grew out of [kingwap99/ALPR-123](https://github.com/kingwap99/ALPR-123)
+(fixed-camera ALPR service) and keeps that history; the app itself is a standalone product
+(spec D-5: no sync with ALPR-123 / Home Assistant). That service is maintained in its own repo —
+this README and the repo-root README cover the app only.
 
 ```text
 ios/
@@ -11,7 +16,8 @@ ios/
     Assets.xcassets/       app icon (one 1024 px RGB PNG, generated — see Commands)
     NotificationService    local notifications for watched plates (spec §8.3)
   WhoseCarTests/           iOS unit tests; they feed real fixture frames through the app pipeline
-  WhoseCarUITests/         XCUITest smoke tests: tabs, watch-list entry, settings rows
+  WhoseCarUITests/         XCUITest smoke: tabs, watch-list entry, settings rows,
+                           small-screen/large-text layout regression (SmallScreenTests)
   WhoseCarKit/             SwiftPM package: grammar, repair, gates, confidence, store, Vision,
                            watch policy, retention pruning, CSV/JSON export, latency percentiles,
                            plate-card (redrawn plate face) + watermark wording
@@ -25,7 +31,7 @@ pixels, files, and permissions. `VisionPlateEngine` is a thin shell over the kit
 ## Commands
 
 ```sh
-# Kit logic + real Vision on real fixture images (macOS, ~13 s)  → 66 tests / 15 suites
+# Kit logic + real Vision on real fixture images (macOS, ~5 s)  → 124 tests / 26 suites
 cd ios/WhoseCarKit && swift test
 
 # The measurement run that spec §4.2/§4.5 numbers come from (foreground only)
@@ -44,7 +50,10 @@ cd ios && xcodegen generate
 cd ios && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
   -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd build
 
-# iOS tests: 21 unit + 3 UI = 24 (≈2.5 min; prints ** TEST SUCCEEDED **)
+# iOS tests: 33 unit (Swift Testing) + 11 XCTest cases, UI smoke included
+# (≈5 min; prints ** TEST SUCCEEDED **). SmallScreenTests XCTSkips unless the simulator
+# content size was set to accessibility-extra-large with `simctl ui` — by design, batch
+# runs must not fail on the environment; run it dedicated for the small-screen regression.
 cd ios && xcodebuild -project WhoseCar.xcodeproj -scheme WhoseCar \
   -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath .build/dd test
 
@@ -70,7 +79,7 @@ Adding a file without running `xcodegen generate` fails the test build with
 
 | P0 item | Where it lives | Held up by |
 |---|---|---|
-| Offline OCR, four plate layouts incl. motorcycle `A12-3456` | `CameraService`, `VisionPlateEngine`, `PlateGrammar` | Kit 58 tests; `VisionOnIOSTests` (same fixtures inside the app process) |
+| Offline OCR, four plate layouts incl. motorcycle `A12-3456` | `CameraService`, `VisionPlateEngine`, `PlateGrammar` | Kit grammar/Vision suites; `VisionOnIOSTests` (same fixtures inside the app process) |
 | Multi-frame lock + haptic feedback | `LockStateMachine`, `UIImpactFeedbackGenerator` | `ScanPipelineTests` "同一車牌兩票後入庫" |
 | Manual correction re-validated by grammar | `PlateStore.update(plate:)` → `PlateGrammar.canonical` | `RecordFeatureTests.correctionPath`, Kit "手動改車號要重新過文法" |
 | Records, search, retention days (0 = keep forever, starred exempt) | `RecordsView`, `PlateStore.search/prune` | Kit "裁剪只刪過期的，標星的留下來"; `RecordFeatureTests` deletes for real and then checks the JPEG is gone from disk |
@@ -80,7 +89,7 @@ Adding a file without running `xcodegen generate` fails the test build with
 | Per-stage diagnostics (p50/p95 over a 200-frame ring buffer) | `ScanViewModel.processFrame` timing, `LatencyStats` | `RecordFeatureTests.diagnosticsFillIn`; shown at the bottom of the settings page |
 | Schema upgrade without losing rows | `PlateStore` ALTER-in-place after `PRAGMA table_info` | Kit "舊檔開起來要原地補上 starred，既存紀錄一個都不能掉" |
 | Redrawn plate card next to the real crop (spec §3 item 4b) | `PlateCard` (kit: group split per layout, theme from measured luma), `PlateCardView`/`PlateCardFace` | Kit `PlateCardTests` (four layouts split at their printed hyphen, non-plates get no card, inverted pixels flip the theme); `PlateCardRenderTests` proves `TWPlateSans-Bold` is really in the bundle and that a rendered face reads back as the same plate through `.fast` |
-| Scanner watermark of the last five sightings (spec §8.1) | `ScanViewModel.recentWatermark` → `PlateCard.recentWatermark/recentLine` | Kit `PlateWatermarkTests`: five-line cap, newest first, 剛剛/分鐘/小時/日期 windows, and one wording per geocode state |
+| Scanner watermark of the last five sightings, sighting time and watch-added time on separate lines (spec §8.1, feedback 2026-12-26) | `ScanViewModel.recentEntries` → `PlateCard.recentEntries/sightingText/watchText` | Kit `RecentTwoTimesTests` + `PlateWatermarkTests`: one line per plate, newest first, 剛剛/分鐘/小時/日期 windows, and one wording per geocode state |
 
 Not done, deliberately: night/backlight tuning and the device sweep (spec §10.2).
 
