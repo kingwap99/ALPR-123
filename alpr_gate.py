@@ -141,6 +141,7 @@ class LineWatch:
                             continue
                         plate = normalize_plate(str(item.get("plate") or ""))
                         chat = str(item.get("chat") or "").strip()
+                        owner = str(item.get("owner") or "").strip()[:80]
                         text = str(item.get("text") or "")
                         if not plate or not chat or not text:
                             continue
@@ -150,6 +151,7 @@ class LineWatch:
                             "id": str(item.get("id") or uuid.uuid4().hex[:12]),
                             "plate": plate,
                             "chat": chat[:80],
+                            "owner": owner,
                             "text": text,
                             "image_b64": str(item.get("image_b64") or "")[:12 * 1024 * 1024],
                             "attempts": int(safe_float(item.get("attempts"), 0.0)),
@@ -176,7 +178,7 @@ class LineWatch:
             "plate": plate,
             "chat": chat[:80],
             "enabled": bool(item.get("enabled", True)),
-            "note": str(item.get("note") or "").strip()[:80],
+            "owner": str(item.get("owner") or item.get("note") or "").strip()[:80],
         }
 
     def _save_locked(self) -> None:
@@ -187,6 +189,7 @@ class LineWatch:
                 "id": job["id"],
                 "plate": job["plate"],
                 "chat": job["chat"],
+                "owner": job.get("owner", ""),
                 "text": job["text"],
                 "image_b64": job["image_b64"],
                 "attempts": job["attempts"],
@@ -315,6 +318,7 @@ class LineWatch:
                     LOG.warning("line watch could not read snapshot: %s", exc)
             text = (
                 f"🚗 監控車牌 {format_plate_display(key)} {LINE_WATCH_DIRECTION_LABELS[direction]}\n"
+                f"車主：{matches[0]['owner'] or '未設定'}\n"
                 f"鏡頭：{camera_label}\n"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"信心：{confidence:.2f}"
@@ -324,6 +328,7 @@ class LineWatch:
                     "id": uuid.uuid4().hex[:12],
                     "plate": key,
                     "chat": watch["chat"],
+                    "owner": watch["owner"],
                     "text": text,
                     "image_b64": image_b64,
                     "attempts": 0,
@@ -382,6 +387,7 @@ class LineWatch:
             self.state["last_sent"][key] = now
             text = (
                 f"🚗 監控車牌 {format_plate_display(key)} 出現\n"
+                f"車主：{matches[0]['owner'] or '未設定'}\n"
                 f"鏡頭：{camera_label}\n"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"信心：{confidence:.2f}"
@@ -391,6 +397,7 @@ class LineWatch:
                     "id": uuid.uuid4().hex[:12],
                     "plate": key,
                     "chat": watch["chat"],
+                    "owner": watch["owner"],
                     "text": text,
                     "image_b64": image_b64,
                     "attempts": 0,
@@ -418,6 +425,7 @@ class LineWatch:
             text = (
                 f"✅ ALPR LINE 通知測試\n"
                 f"監控車牌：{format_plate_display(key)}\n"
+                f"車主：{matches[0]['owner'] or '未設定'}\n"
                 f"時間：{now_local().strftime('%Y-%m-%d %H:%M:%S')}"
             )
             job_ids = []
@@ -428,6 +436,7 @@ class LineWatch:
                     "id": job_id,
                     "plate": key,
                     "chat": watch["chat"],
+                    "owner": watch["owner"],
                     "text": text,
                     "image_b64": image_b64,
                     "attempts": 0,
@@ -443,6 +452,7 @@ class LineWatch:
             "ts": iso_now(),
             "plate": job["plate"],
             "chat": job["chat"],
+            "owner": job.get("owner", ""),
             "ok": ok,
             "error": error[:200],
             "test": bool(job.get("test")),
@@ -1808,16 +1818,20 @@ class Tracker:
         if plate:
             track.votes[plate] += 1
             best_conf = track.confidence.get(plate, 0.0)
-            if conf > best_conf and not frame_corrupt(frame, box):
+            # Only a frame the OCR actually read becomes the stored picture: a
+            # no-read frame may still be the damaged one, and storing it gives
+            # a snapshot whose plate cannot be made out.
+            # Ties are stored too, so a parked car keeps a fresh picture: every
+            # frame kept here is one the OCR read, so its plate is legible.
+            if conf >= best_conf and not frame_corrupt(frame, box):
                 track_store_shot(track, frame, box, now)
             track.confidence[plate] = max(best_conf, conf)
             self._touch_visit(plate, now)
-        # Keep the stored frame current: a parked car only yields plate reads in
-        # bursts, and the frame from the moment it drove in is often the blurry
-        # one. Refresh every ~1.5 s while a plate is known, every ~5 s before
-        # that, and never from a frame damaged by decoder errors.
-        stale_after = 1.5 if track.votes else 5.0
-        if now - track.shot_at >= stale_after and not frame_corrupt(frame, box):
+        elif now - track.shot_at >= 5.0 and not frame_corrupt(frame, box):
+            # No plate yet: keep the newest frame that clearly shows the car so
+            # an UNKNOWN event is not saved as an empty street. Frames with a
+            # plate are handled above, where the OCR result guarantees that the
+            # plate is really legible.
             track_store_shot(track, frame, box, now)
 
         # Notify as soon as a plate is confirmed, without waiting for a gate
@@ -2558,7 +2572,8 @@ class Service:
     def _process(self, frame: np.ndarray, now: float) -> None:
         if self.tracker is None:
             self.tracker = self._new_tracker()
-        detections = self.vehicle_detector.predict(frame)
+        with self.infer_lock:
+            detections = self.vehicle_detector.predict(frame)
         vehicles: list[tuple[float, tuple[int, int, int, int], Any]] = []
         height, width = frame.shape[:2]
         for det in detections:
@@ -2619,7 +2634,8 @@ class Service:
 
     def _read_plate(self, crop: np.ndarray) -> tuple[Optional[str], float]:
         try:
-            plates = self.alpr.predict(crop)
+            with self.infer_lock:
+                plates = self.alpr.predict(crop)
         except Exception as exc:
             LOG.warning("plate inference failed: %s", exc)
             return None, 0.0

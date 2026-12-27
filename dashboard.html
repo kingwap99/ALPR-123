@@ -135,6 +135,7 @@
     .lw-row { display: flex; align-items: center; gap: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; font-size: 13px; flex-wrap: wrap; }
     .lw-row input[type="text"] { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; outline: none; }
     .lw-row input.plate { width: 118px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .05em; text-transform: uppercase; }
+    .lw-row input.owner { width: 118px; }
     .lw-row input.chat { flex: 1; min-width: 140px; }
     .lw-row .meta { width: 100%; color: var(--muted); font-size: 11px; }
     .lw-history { margin-top: 6px; font-size: 12px; color: var(--muted); display: grid; gap: 4px; max-height: 130px; overflow: auto; }
@@ -277,7 +278,7 @@
       <button class="modal-close" id="lwClose" aria-label="關閉">×</button>
       <div class="modal-body">
         <h3 id="lwTitle">LINE 車牌通知</h3>
-        <div class="muted" style="font-size:13px;line-height:1.6">偵測到下方車號時，會把截圖與文字自動貼到指定的 LINE 群組（透過區網內執行 LINE 桌面版的轉發電腦）。同一車號在冷卻時間內只通知一次。</div>
+        <div class="muted" style="font-size:13px;line-height:1.6">偵測到下方車號時，會把截圖、車主與文字自動貼到指定的 LINE 群組（透過區網內執行 LINE 桌面版的轉發電腦）。同一車號在冷卻時間內只通知一次。</div>
         <div class="lw-field">
           <label class="lw-switch"><input type="checkbox" id="lwEnabled"> 啟用 LINE 通知</label>
           <span style="flex:1"></span>
@@ -294,7 +295,7 @@
           <input type="password" id="lwToken" style="width:150px" placeholder="金鑰（留空＝不變）" autocomplete="new-password">
           <button class="btn" type="button" id="lwHealth">測試連線</button>
         </div>
-        <div class="cam-section-title">監控車號（車號 → LINE 群組名稱）</div>
+        <div class="cam-section-title">監控車號（車號 → 車主 → LINE 群組名稱）</div>
         <div class="lw-rows" id="lwRows"></div>
         <div><button class="btn" type="button" id="lwAdd">＋ 新增車號</button></div>
         <div class="cam-section-title">最近通知</div>
@@ -896,6 +897,7 @@
       return '<div class="lw-row">' +
         '<label class="lw-switch"><input type="checkbox" class="lw-on"' + (w.enabled ? ' checked' : '') + '> 啟用</label>' +
         '<input type="text" class="plate lw-plate" maxlength="10" placeholder="ABC1234" value="' + esc(w.plate || '') + '">' +
+        '<input type="text" class="owner lw-owner" maxlength="80" placeholder="車主名稱" value="' + esc(w.owner || '') + '">' +
         '<span class="muted">→</span>' +
         '<input type="text" class="chat lw-chat" maxlength="80" placeholder="LINE 群組名稱" value="' + esc(w.chat || '') + '">' +
         '<button class="btn lw-test" type="button">測試</button>' +
@@ -935,9 +937,10 @@
       const watches = [];
       document.querySelectorAll('#lwRows .lw-row').forEach((row) => {
         const plate = row.querySelector('.lw-plate').value.trim();
+        const owner = row.querySelector('.lw-owner').value.trim();
         const chat = row.querySelector('.lw-chat').value.trim();
-        if (!plate && !chat) return;
-        watches.push({plate, chat, enabled: row.querySelector('.lw-on').checked});
+        if (!plate && !owner && !chat) return;
+        watches.push({plate, owner, chat, enabled: row.querySelector('.lw-on').checked});
       });
       const payload = {
         enabled: $('lwEnabled').checked,
@@ -978,7 +981,9 @@
       if (!history.length) { $('lwHistory').innerHTML = '<span class="muted">尚無通知</span>'; return; }
       $('lwHistory').innerHTML = history.slice().reverse().map((h) =>
         '<div><span class="' + (h.ok ? 'ok' : 'fail') + '">' + (h.ok ? '✓ 已送出' : '✗ 失敗') + '</span> ' +
-        esc(fmtTime(h.ts)) + ' · ' + esc(fmtPlate(h.plate)) + ' → ' + esc(h.chat) +
+        esc(fmtTime(h.ts)) + ' · ' + esc(fmtPlate(h.plate)) +
+        (h.owner ? ' · 車主 ' + esc(h.owner) : '') +
+        ' → ' + esc(h.chat) +
         (h.test ? '（測試）' : '') + (h.error ? ' · ' + esc(h.error) : '') + '</div>'
       ).join('');
     }
@@ -1012,7 +1017,7 @@
     $('lwAdd').onclick = () => {
       if (!lwLoaded) return;
       const holder = document.createElement('div');
-      holder.innerHTML = lwRowHtml({plate: '', chat: '', enabled: true});
+      holder.innerHTML = lwRowHtml({plate: '', owner: '', chat: '', enabled: true});
       const rows = $('lwRows');
       if (!rows.querySelector('.lw-row')) rows.innerHTML = '';
       rows.appendChild(holder.firstElementChild);
