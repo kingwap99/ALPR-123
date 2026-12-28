@@ -72,6 +72,22 @@ struct PlateCardRenderTests {
                 "牌面讀回來是 \(lines.map(\.text))／過文法後 \(recovered)")
     }
 
+    @Test("固定槽位渲染後仍讀得回 BLB-1112")
+    func repeatedOnesStaySeparated() throws {
+        let card = try #require(PlateCard.model(plate: "BLB-1112"))
+        let renderer = ImageRenderer(content: PlateCardFace(card: card).frame(width: 474, height: 200))
+        renderer.scale = 2
+        let image = try #require(renderer.uiImage)
+        let cg = try #require(image.cgImage)
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try image.pngData()?.write(to: documents.appendingPathComponent("plate-card-BLB-1112.png"))
+        let buffer = try #require(PixelBufferFactory.draw(cg))
+        let lines = VisionOCR(level: .fast, languages: ["en-US"]).lines(in: buffer)
+        let recovered = lines.compactMap { PlateGrammar.canonical($0.text) }
+        #expect(recovered.contains("BLB-1112"),
+                "固定槽位牌面讀回來是 \(lines.map(\.text))")
+    }
+
     @Test("夜拍截圖讓牌卡變黑底白字，白天不會；沒有截圖時不亂猜")
     func themeFollowsTheStoredCrop() async throws {
         let (model, store, dir) = try setup()

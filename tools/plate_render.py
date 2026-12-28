@@ -19,6 +19,12 @@ DETP = pathlib.Path.home() / (
 OCRP = pathlib.Path.home() / ".cache/fast-plate-ocr/cct-xs-v2-global-model/cct_xs_v2_global.onnx"
 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 
+# Match alpr_gate.draw_plate_card(): every character occupies its own fixed
+# slot, while the glyph outlines keep their proportional advances.  In
+# particular, do not let a narrow "1" pull its neighbours closer together.
+SLOT_RATIO = 0.375
+SEPARATOR_RATIO = 1.35
+
 # detector row layout: [batch_index, x1, y1, x2, y2, class_id, score]
 BOX = slice(1, 5)
 LABEL, SCORE = 5, 6
@@ -59,10 +65,47 @@ def show(w):
     return w[:2] + "-" + w[2:]
 
 
-def render_plate(text, px):
+def draw_plate_text(draw, text, font, width, height, fill):
+    """Center fixed character slots; return their widths in pixels.
+
+    The service on :8099 draws the same fixed slots.  PIL would otherwise use
+    TW Plate Sans's proportional advances, which make ``1111`` visibly bunch
+    up.  The hyphen keeps a wider slot than an ordinary character.
+    """
+    ratios = [SLOT_RATIO * (SEPARATOR_RATIO if c == "-" else 1.0) for c in text]
+    slots = [font.size * ratio for ratio in ratios]
+    cursor = width / 2 - sum(slots) / 2
+    for char, ratio in zip(text, slots):
+        slot = ratio
+        draw.text((cursor + slot / 2, height * 0.52), char, font=font,
+                  fill=fill, anchor="mm")
+        cursor += slot
+    return slots
+
+
+def render_plate(text, px, fixed_slots=False):
+    """Render a plate, optionally with the 8099 app's fixed character slots.
+
+    ``fixed_slots=False`` keeps the historical fixture renderer unchanged.  The
+    plate-card preview uses ``True`` to mirror ``alpr_gate.draw_plate_card()``
+    without narrowing the font's ``1`` glyph itself.
+    """
     h = max(8, int(px / 2.37))
     img = Image.new("RGB", (px, h), (246, 248, 255))
     d = ImageDraw.Draw(img)
+    if fixed_slots:
+        size = max(5, int(h * 0.60))
+        while size > 4:
+            f = ImageFont.truetype(str(FONT), size)
+            slots = [size * SLOT_RATIO * (SEPARATOR_RATIO if c == "-" else 1.0)
+                     for c in text]
+            heights = [d.textbbox((0, 0), c, font=f) for c in text]
+            if (sum(slots) <= px * 0.88
+                    and max(box[3] - box[1] for box in heights) <= h * 0.58):
+                break
+            size -= 1
+        draw_plate_text(d, text, f, px, h, (12, 14, 20))
+        return img
     f = ImageFont.truetype(str(FONT), max(5, int(h * 0.60)))
     bb = d.textbbox((0, 0), text, font=f)
     d.text(((px - (bb[2] - bb[0])) / 2 - bb[0], (h - (bb[3] - bb[1])) / 2 - bb[1]),

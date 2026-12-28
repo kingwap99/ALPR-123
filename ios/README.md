@@ -102,6 +102,10 @@ real issued plate) **above** the real crop — never instead of it. Two delibera
   grayscale (same Rec.601 weights as the focus gate), so a night scan does not answer with a
   glaring white card. No crop → neutral light card: a *missing* measurement must not be allowed
   to pick the dark theme, because 0 is black.
+- **The slot pitch is fixed, but the advances are not.** `PlateLayout` mirrors the 8099 app's
+  fixed-slot rendering: every character gets the same pitch and the separator gets a wider slot.
+  The narrow `1` outlines remain narrow, so repeated digits stay separated without becoming
+  monospaced.
 - **The font may not be there.** `TWPlateSans-Bold.ttf` comes from `assets/fonts/`, whose own
   README says it is unofficial and "verify upstream terms before redistributing". So the card
   prints which face it actually drew, and `PlateTypography.plate(_:)` falls back to the system

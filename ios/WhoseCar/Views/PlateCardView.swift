@@ -49,17 +49,30 @@ struct PlateCardFace: View {
     /// like a caption, at 0.62 they occupy the band real characters occupy.
     static let glyphRatio: CGFloat = 0.62
 
+    /// One fixed-width character slot.  The glyph itself keeps its narrow or
+    /// wide outline; only the layout area is uniform.
+    private static func slots(_ text: String, size: CGFloat) -> some View {
+        let widths = PlateLayout.slotWidths(for: text, size: size)
+        return ForEach(Array(text.enumerated()), id: \.offset) { index, character in
+            Text(String(character))
+                .frame(width: widths[index], height: size)
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
+            let plate = card.group + "-" + card.serial
+            let size = PlateLayout.fittingSize(
+                plate: plate, width: proxy.size.width, height: proxy.size.height,
+                heightRatio: Self.glyphRatio)
             HStack(spacing: 0) {
-                Text(card.group)
-                Text("-").opacity(0.55)
-                Text(card.serial)
+                Self.slots(card.group, size: size)
+                Self.slots("-", size: size).opacity(0.55)
+                Self.slots(card.serial, size: size)
             }
-            .font(PlateTypography.plate(max(12, proxy.size.height * Self.glyphRatio)))
+            .font(PlateTypography.plate(size))
             .foregroundStyle(card.theme == .light ? Color.black : Color.white)
             .lineLimit(1)
-            .minimumScaleFactor(0.5)
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .aspectRatio(Self.aspect, contentMode: .fit)

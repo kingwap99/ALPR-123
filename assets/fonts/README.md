@@ -20,6 +20,10 @@ The glyph outlines retain their proportional advances. The normal letters and di
 lettering. The digit `1` keeps its narrow advance rather than being forced into a monospaced
 grid, and hyphens remain narrower than ordinary letters.
 
+Plate-card renderers deliberately place each glyph in a fixed slot, centered on its own pitch.
+This matches the fixed-camera app's `draw_plate_card()`: the glyph outlines and narrow advances
+stay unchanged, while repeated digits such as `1112` keep a uniform visible pitch.
+
 ## Coverage
 
 - Uppercase A–Z

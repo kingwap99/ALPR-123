@@ -10,6 +10,32 @@ import Testing
 
 @testable import WhoseCarKit
 
+@Suite("牌卡的固定字元槽位")
+struct PlateLayoutTests {
+    @Test("1 与字母用同一槽位；分隔符维持自己的宽槽")
+    func repeatedDigitsHaveUniformPitch() {
+        let ones = PlateLayout.slotWidths(for: "1111", size: 100)
+        #expect(ones == [37.5, 37.5, 37.5, 37.5])
+        let letters = PlateLayout.slotWidths(for: "ABC", size: 100)
+        #expect(letters == Array(ones.prefix(3)))
+        let separator = PlateLayout.slotWidths(for: "A-1", size: 100)
+        #expect(separator[1] == 135)
+        #expect(separator[1] > separator[0])
+    }
+
+    @Test("四种牌面在真实比例下都取得正数字号且不超过安全边距")
+    func plateFormatsFitTheCard() {
+        for plate in ["ABC-1234", "AB-1234", "A12-3456", "1234-ABC"] {
+            let width = 474.0, height = 200.0
+            let size = PlateLayout.fittingSize(plate: plate, width: width, height: height)
+            let slots = PlateLayout.slotWidths(for: plate, size: size).reduce(0, +)
+            #expect(size > 0)
+            #expect(slots <= width * 0.88)
+            #expect(size <= height * 0.62)
+        }
+    }
+}
+
 @Suite("截圖比對卡")
 struct PlateCardModelTests {
     @Test("四種 P0 型別都照實際印刷位置切開")

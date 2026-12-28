@@ -8,6 +8,36 @@
 import CoreGraphics
 import Foundation
 
+/// Geometry for redrawing plate characters without changing the font's advances.
+///
+/// This mirrors ``draw_plate_card`` in the fixed-camera app on :8099.  A
+/// narrow glyph such as ``1`` remains narrow, but receives the same fixed slot
+/// width as a letter, so repeated digits cannot bunch up.
+public enum PlateLayout {
+    public static let slotRatio: Double = 0.375
+    public static let separatorRatio: Double = 1.35
+
+    /// One fixed slot width per character, including the separator slot.
+    public static func slotWidths(for text: String, size: CGFloat) -> [CGFloat] {
+        text.map { character in
+            let ratio = character == "-" ? separatorRatio : slotRatio
+            return size * CGFloat(ratio)
+        }
+    }
+
+    /// The largest font size that keeps all fixed slots inside the card.
+    public static func fittingSize(plate: String, width: CGFloat, height: CGFloat,
+                                   heightRatio: CGFloat = 0.62,
+                                   widthFill: CGFloat = 0.88) -> CGFloat {
+        let unitSlots = plate.reduce(0.0) { total, character in
+            total + (character == "-" ? separatorRatio : slotRatio)
+        }
+        guard unitSlots > 0, width > 0, height > 0 else { return 0 }
+        return min(height * heightRatio,
+                   width * widthFill / CGFloat(unitSlots))
+    }
+}
+
 /// Everything the redrawn plate face needs, already decided.
 public struct PlateCardModel: Equatable, Sendable {
     /// `light` = 白底黑字（白天拍的牌），`dark` = 黑底白字（夜間/逆光拍的牌）。
