@@ -13,6 +13,12 @@ An unofficial font family derived from the Taiwan Highway Bureau new-style plate
 
 Each style also has a `.woff2` web font. `specimen-family.png` shows all four.
 
+## Spacing
+
+The glyph outlines use proportional advances. The horizontal metrics give neighbouring
+characters a consistent visible gap without changing the shape of any glyph. The digit `1`
+remains narrower than the other digits, rather than being forced into a monospaced grid.
+
 ## Coverage
 
 - Uppercase A–Z
