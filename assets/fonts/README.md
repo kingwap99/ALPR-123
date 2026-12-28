@@ -15,9 +15,10 @@ Each style also has a `.woff2` web font. `specimen-family.png` shows all four.
 
 ## Spacing
 
-The glyph outlines use proportional advances. The horizontal metrics give neighbouring
-characters a consistent visible gap without changing the shape of any glyph. The digit `1`
-remains narrower than the other digits, rather than being forced into a monospaced grid.
+The glyph outlines retain their proportional advances. The normal letters and digits use a
+78/1000 em visible gap, while the hyphen uses a slightly tighter 60/1000 em gap beside the
+lettering. The digit `1` keeps its narrow advance rather than being forced into a monospaced
+grid, and hyphens remain narrower than ordinary letters.
 
 ## Coverage
 
